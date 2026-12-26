@@ -78,7 +78,7 @@ def _build_impl(ctx):
         category = "llvm_runtime",
         local_only = not a.environment,
         allow_cache_upload = bool(a.environment),
-        env = {"TINE_RUNTIME_ENVIRONMENT": a.environment},
+        env = {"CPP_RUNTIME_ENVIRONMENT": a.environment},
     )
     return [DefaultInfo(default_output = out)]
 

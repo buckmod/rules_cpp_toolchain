@@ -38,6 +38,13 @@ The [SDK registration](rules/config/registration.bzl) can also select
 a pinned Linux Clang archive through the Buckmod clangup extension.
 Choose one source for the SDK profiles. The first profile is the default.
 
+When building a runtime from source, the build action runs locally by
+default. To share it across workers, supply the compiler distribution,
+sysroot, runtime sources and any prebuilt runtime as Buck2 artifacts.
+Set `runtime_environment` on `cpp_toolchains()` to identify the worker
+image and build tools. Change this value when those inputs change so
+Buck2 uses a new action key.
+
 ## Verify a change
 
 Use the project launcher from the consumer workspace.
