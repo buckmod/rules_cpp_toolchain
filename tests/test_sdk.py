@@ -544,3 +544,66 @@ cpp_toolchains(runtime_prefix="{seed}", runtime_linkage="shared")
                 for x in json.loads(graph("target", *flags)).values()
             ]
             self.assertCountEqual(profiles_used, ["arm", "one"])
+
+    @unittest.skipUnless(
+        os.getenv("SDK_ARM_SYSROOT"), "needs paired x86-64 and ARM64 SDK archives"
+    )
+    def test_cross_generator(self):
+        self.write(
+            "buck/toolchains/targets.bzl",
+            """
+        TARGETS = {
+            "cross": struct(triple="aarch64-unknown-linux-gnu",sysroot=":arm_root",runtime=":arm_lib"),
+            "native": struct(triple="x86_64-unknown-linux-gnu",sysroot=":host_root",runtime=":host_lib"),
+        }
+        """,
+        )
+        tools = self.work / "buck/toolchains"
+        for name, var in [
+            ("host_root", "SDK_HOST_SYSROOT"),
+            ("host_lib", "SDK_HOST_RUNTIME"),
+            ("arm_root", "SDK_ARM_SYSROOT"),
+            ("arm_lib", "SDK_ARM_RUNTIME"),
+        ]:
+            shutil.copyfile(os.environ[var], tools / (name + ".tar.zst"))
+        self.write(
+            "buck/toolchains/BUCK",
+            """
+        load("@toolchains//:workspace.bzl", "cpp_toolchains")
+        [genrule(name=n,srcs=[n+".tar.zst"],out=n,
+                 cmd='mkdir -p "$OUT" && tar -xf "$SRCS" -C "$OUT"')
+         for n in ["host_root","host_lib","arm_root","arm_lib"]]
+        cpp_toolchains()
+        """,
+        )
+        self.write(
+            "gen/BUCK",
+            """
+        cxx_binary(name="codegen",srcs=["main.cc"])
+        genrule(name="header",cmd="$(exe :codegen) > $OUT",out="generated.h")
+        cxx_binary(name="app",srcs=["app.cc"],headers={"generated.h":":header"},header_namespace="")
+        """,
+        )
+        self.write(
+            "gen/main.cc",
+            """
+        #include <cstdio>
+        #ifndef __x86_64__
+        #error expected host generator
+        #endif
+        int main(){ std::puts("#define RESULT 42"); }
+        """,
+        )
+        self.write(
+            "gen/app.cc",
+            """
+        #include "generated.h"
+        #ifndef __aarch64__
+        #error expected ARM64 consumer
+        #endif
+        static_assert(RESULT == 42);
+        int main() {}
+        """,
+        )
+        elf = self.output("//gen:app", "-m", "cross")
+        self.assertEqual(elf.read_bytes()[18:20], (183).to_bytes(2, "little"))
