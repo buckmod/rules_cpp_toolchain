@@ -1,0 +1,546 @@
+"""Exercise the C++ toolchain in an independent Linux workspace."""
+
+import json
+import os
+import platform
+import re
+import shlex
+import shutil
+import subprocess
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+SOURCES = REPO.parent
+CELLS = """[cells]
+root = .
+prelude = prelude
+toolchains = buck/toolchains
+none = none
+rules_cppm = local/rules_cppm
+rules_cpp_toolchain = local/rules_cpp_toolchain
+
+[external_cells]
+prelude = bundled
+
+[buck2]
+strict_cell_mappings = true
+
+[cell_mappings]
+root = prelude,rules_cppm,rules_cpp_toolchain,toolchains
+toolchains = prelude,root,rules_cpp_toolchain
+rules_cpp_toolchain = prelude,rules_cppm,toolchains
+rules_cppm = prelude,toolchains
+prelude = toolchains,config=prelude,ovr_config=prelude,fbcode=none,fbcode_macros=none,fbsource=none,buck=none
+"""
+
+
+class Runtime(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.work = Path(temp.name) / "consumer"
+        shutil.copytree(
+            SOURCES / "buckmod-registry/examples/cpp",
+            self.work,
+            ignore=shutil.ignore_patterns(
+                "buck-out", ".buckconfig.local", ".buckconfig.d", ".buckmod"
+            ),
+        )
+        for name in ("rules_cppm", "rules_cpp_toolchain"):
+            shutil.copytree(SOURCES / name / "rules", self.work / "local" / name)
+        config = self.work / ".buckconfig"
+        config.write_text(
+            CELLS + "\n[build]" + config.read_text().split("[build]", 1)[1]
+        )
+        self.buck = self.work / "buck2"
+        self.prefix = os.environ.get("LLVM_PREFIX", "/usr")
+        self.write(
+            ".buckconfig.local",
+            f"""[rules_cppm]
+llvm_prefix = {self.prefix}""",
+        )
+        self.addCleanup(
+            subprocess.run, [self.buck, "kill"], cwd=self.work, capture_output=True
+        )
+
+    def write(self, path, content):
+        dest = self.work / path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(textwrap.dedent(content).strip() + "\n")
+
+    def replace(self, path, old, new):
+        file = self.work / path
+        text = file.read_text()
+        self.assertIn(old, text)
+        file.write_text(text.replace(old, new))
+
+    def buck2(self, *args, error=None):
+        if args == ("log", "what-ran") and getattr(self, "trace_id", None):
+            args = (*args, "--trace-id", self.trace_id)
+        run = subprocess.run(
+            [self.buck, *args],
+            check=False,
+            cwd=self.work,
+            text=True,
+            capture_output=True,
+        )
+        log = run.stdout + run.stderr
+        if args[0] in ("build", "run", "test", "bxl"):
+            trace = re.search(r"Build ID: ([\da-f-]+)", run.stderr)
+            self.trace_id = trace[1] if trace else None
+        if error is None:
+            self.assertEqual(run.returncode, 0, log)
+            if args[0] == "test":
+                self.assertRegex(log, r"Tests finished: Pass [1-9]\d*\.", log)
+        else:
+            self.assertNotEqual(run.returncode, 0, log)
+            self.assertIn(error, log)
+        return run.stdout
+
+    def output(self, target, *flags):
+        line = self.buck2("build", target, "--show-output", *flags)
+        return self.work / line.split()[1]
+
+    def read(self, target, *flags):
+        return json.loads(self.output(target, *flags).read_text())
+
+    def assert_program(self, target, expected, *flags):
+        exe = self.output(target, *flags)
+        self.assertEqual(subprocess.run([exe], check=False).returncode, expected)
+
+    def arguments(self, entry):
+        def expand(args):
+            for arg in args:
+                if arg.startswith("@"):
+                    path = self.work / entry["directory"] / arg[1:]
+                    yield from expand(shlex.split(path.read_text()))
+                else:
+                    yield arg
+
+        return list(expand(entry["arguments"]))
+
+    def test_sdk_projection(self):
+        self.write(
+            "buck/toolchains/targets.bzl",
+            """
+            TARGETS = {
+                "arm": struct(triple="aarch64-unknown-linux-gnu", sysroot=":el8", runtime=":arm_runtime", cpu="armv8-a"),
+                "host": struct(triple="x86_64-unknown-linux-gnu", sysroot=":el7", runtime=":host_runtime", linkage="shared"),
+                "source_only": struct(triple="x86_64-unknown-linux-gnu", sysroot=":el7", runtime=None),
+                "native": struct(triple="x86_64-unknown-linux-gnu", sysroot=None, runtime=":host_runtime"),
+            }
+            """,
+        )
+        archives = ("clang", "source", "arm_runtime", "el8", "host_runtime", "el7")
+        self.write(
+            "buck/toolchains/BUCK",
+            "\n".join(
+                [
+                    'load("@toolchains//:workspace.bzl", "cpp_toolchains")',
+                    *(
+                        f'http_archive(name="{name}", urls=["https://invalid.example/{name}.tar.zst"], sha256="{i}" * 64)'
+                        for i, name in enumerate(archives, 1)
+                    ),
+                    'cpp_toolchains(distribution=":clang", runtime_sources=":source")',
+                ]
+            ),
+        )
+        self.replace(".buckconfig", "[cells]", "[cells]\nvendor_lib = vendor/lib")
+        self.replace(
+            ".buckconfig",
+            "[cell_mappings]",
+            "[cell_mappings]\nvendor_lib = prelude,toolchains",
+        )
+        self.replace(".buckconfig", "root = prelude,", "root = vendor_lib,prelude,")
+        self.replace(
+            ".buckconfig",
+            "target_platform_detector_spec = ",
+            "target_platform_detector_spec = target:vendor_lib//...->//buck/config:default ",
+        )
+        self.write(
+            "platform/BUCK",
+            """
+            genrule(name="cpu", out="cpu", cmd=select({
+                "prelude//cpu:arm64": "echo arm > $OUT",
+                "prelude//cpu:x86_64": "echo x86 > $OUT",
+            }))
+        """,
+        )
+        self.write("vendor/lib/BUCK", (self.work / "platform/BUCK").read_text())
+        for flags, cpu in (
+            ((), "arm"),
+            (("-m", "host"), "x86"),
+            (("-m", "arm"), "arm"),
+            (("--target-platforms", "root//buck/config:sdk-native"), "x86"),
+        ):
+            for label in ("//platform:cpu", "vendor_lib//:cpu"):
+                self.assertEqual(self.output(label, *flags).read_text().strip(), cpu)
+
+        def graph(*modifiers):
+            outputs = json.loads(
+                self.buck2(
+                    "aquery",
+                    'deps("toolchains//:runtime")',
+                    "--json",
+                    "--output-attribute",
+                    "category",
+                    *(flag for m in modifiers for flag in ("-m", m)),
+                )
+            )
+            builds = [
+                k for k, v in outputs.items() if v.get("category") == "llvm_runtime"
+            ]
+            self.assertEqual(len(builds), 1, outputs)
+            downloads = sorted(
+                k for k, v in outputs.items() if v.get("category") == "download_file"
+            )
+            return builds[0], downloads
+
+        # A new workspace axis must be classified as application or SDK policy.
+        constraints = json.loads(
+            self.buck2(
+                "targets",
+                "//buck/config:",
+                "--json",
+                "--output-attribute",
+                "buck.type|name|default",
+            )
+        )
+        defaults = [
+            "root//buck/config:{}[{}]".format(x["name"], x["default"])
+            for x in constraints
+            if x["buck.type"].endswith(":constraint")
+            and x["name"] not in ("sdk", "runtime", "sanitizer")
+        ]
+        self.assertIn("root//buck/config:stdlib[libc++]", defaults)
+        for mode, count in (("msan", 4), ("build_runtime", 3)):
+            base = graph(mode)
+            self.assertEqual(len(base[1]), count)
+            self.assertEqual(graph(mode, *defaults), base)
+            for variant in (
+                "debug",
+                "release",
+                "no_rtti",
+                "no_exceptions",
+                "thin_lto",
+                "full_lto",
+                "llvm_runtime",
+                "libunwind",
+                "coverage",
+                "split_dwarf",
+                "experimental_non_cascading",
+            ):
+                with self.subTest(mode=mode, variant=variant):
+                    self.assertEqual(graph(mode, variant), base)
+            self.assertNotEqual(graph(mode, "host"), base)
+        self.write("probe/BUCK", 'cxx_library(name="lib",srcs=["probe.cc"])')
+        self.write("probe/probe.cc", "int probe;")
+
+        def categories(*modes):
+            output = json.loads(
+                self.buck2(
+                    "aquery",
+                    'deps("//probe:lib")',
+                    "--json",
+                    "--output-attribute",
+                    "category",
+                    *(flag for mode in modes for flag in ("-m", mode)),
+                )
+            )
+            return [v.get("category") for v in output.values()]
+
+        self.assertEqual(categories("host").count("llvm_runtime"), 0)
+        self.assertEqual(categories("source_only").count("llvm_runtime"), 1)
+        self.assertEqual(categories("source_only", "msan").count("llvm_runtime"), 2)
+        self.buck2(
+            "build",
+            "//app:app",
+            "-m",
+            "native",
+            "-m",
+            "msan",
+            error="requires runtime_sources",
+        )
+        self.buck2(
+            "build",
+            "//app:app",
+            "-m",
+            "arm",
+            "-m",
+            "prelude//cpu/constraints:cpu[x86_64]",
+            error="incompatible",
+        )
+
+    @unittest.skipUnless(platform.system() == "Linux", "Linux SDK profiles")
+    def test_registered_sdk(self):
+        triple = platform.machine() + "-unknown-linux-gnu"
+        sdk = dict(triple=triple, sysroot=":cxx_root", linkage="static", cpu="")
+        profiles = [
+            ["native", dict(sdk, runtime=":cxx_binary")],
+            ["custom", dict(sdk, runtime=None)],
+        ]
+        options = {"distribution": ":cxx_compiler", "runtime_sources": ":cxx_source"}
+        pins = {
+            key: {
+                "url": f"https://invalid.example/{key}.tar.zst",
+                "sha256": str(i) * 64,
+                "target": triple if key != "source" else key,
+            }
+            for i, key in enumerate(["compiler", "binary", "source", "root"], 1)
+        }
+        self.write(
+            ".buckconfig.d/modules.lock",
+            f"""
+            [buckmod_toolchain_cxx]
+            module = rules_cpp_toolchain
+            artifacts = {json.dumps(pins)}
+            options = {json.dumps(options)}
+            profiles = {json.dumps(profiles)}
+            """,
+        )
+        self.write("probe/BUCK", 'cxx_library(name="lib", srcs=["probe.cc"])')
+        self.write("probe/probe.cc", "int probe;")
+        for modes, count in [
+            ((), 0),
+            (("build_runtime",), 1),
+            (("msan",), 1),
+            (("custom",), 1),
+            (("custom", "msan"), 2),
+        ]:
+            actions = json.loads(
+                self.buck2(
+                    "aquery",
+                    'deps("//probe:lib")',
+                    "--json",
+                    "--output-attribute",
+                    "category",
+                    *(flag for mode in modes for flag in ("-m", mode)),
+                )
+            )
+            self.assertEqual(
+                sum(v.get("category") == "llvm_runtime" for v in actions.values()),
+                count,
+                modes,
+            )
+        self.replace(
+            "buck/toolchains/BUCK", "cpp_toolchains()", 'cpp_toolchains(prefix="/usr")'
+        )
+        self.buck2("targets", "toolchains//:", error="already registered")
+        self.write("buck/toolchains/targets.bzl", 'TARGETS = {"local": None}')
+        self.buck2("targets", "toolchains//:", error="either registered SDK profiles")
+
+    @unittest.skipUnless(platform.system() == "Linux", "Linux runtime builds")
+    def test_runtime_requires_inputs(self):
+        for modifier in ("msan", "build_runtime"):
+            self.buck2(
+                "build",
+                "//app:app",
+                "-m",
+                modifier,
+                error="requires runtime_sources, target_triple and sysroot",
+            )
+
+        self.replace(
+            "buck/toolchains/BUCK",
+            "cpp_toolchains()",
+            'cpp_toolchains(runtime_environment="ci-image")',
+        )
+        self.buck2("build", "//app:app", error="requires artifact inputs")
+
+    @unittest.skipUnless(
+        os.getenv("SDK_RUNTIME_SOURCES"), "needs the clangup Linux SDK"
+    )
+    def test_source_runtime(self):
+        triple = platform.machine() + "-unknown-linux-gnu"
+        seed = Path(os.environ["SDK_RUNTIME_PREFIX"])
+        src = Path(os.environ["SDK_RUNTIME_SOURCES"])
+        if src.is_file():
+            shutil.copyfile(src, self.work / "buck/toolchains/source.tar.zst")
+            src = "source.tar.zst"
+        with (self.work / ".buckconfig.local").open("a") as settings:
+            settings.write(f"\n[sdk]\nsources = {src}\n")
+        self.replace(
+            "buck/toolchains/BUCK",
+            "cpp_toolchains()",
+            f'''cpp_toolchains(
+                target_triple = "{triple}",
+                sysroot = "{os.environ["SDK_SYSROOT"]}",
+                runtime_prefix = "{seed}",
+                runtime_sources = read_root_config("sdk", "sources"),
+                runtime_jobs = {int(os.environ.get("SDK_RUNTIME_JOBS", "4"))},
+                cxx_flags = ["-B{seed}/lib/{triple}"],
+            )''',
+        )
+        for option in ("system_runtime", "unwind_libgcc"):
+            self.buck2(
+                "build", "//app:app", "-m", "msan", "-m", option, error="incompatible"
+            )
+        self.write(
+            "probe/BUCK",
+            """
+            load("@rules_cppm//:defs.bzl", "cxx_module_binary")
+            cxx_module_binary(name="app", srcs=["main.cc"])
+            cxx_binary(name="shadow", srcs=["shadow.cc"])
+            """,
+        )
+        self.write(
+            "probe/main.cc",
+            """
+            import std;
+            import std.compat;
+            int main(int argc, char**) {
+                auto n = std::make_unique_for_overwrite<int>();
+                if (argc == 1) *n = -42;
+                return std::format("{}", ::abs(*n)) != "42";
+            }
+            """,
+        )
+        self.write(
+            "probe/shadow.cc",
+            """
+            #include <charconv>
+            #include <sanitizer/msan_interface.h>
+            int main(int argc, char**) {
+                char buf[128];
+                __msan_poison(buf, sizeof(buf));
+                auto r = std::to_chars(buf, buf + sizeof(buf), 123.45 * argc,
+                                       std::chars_format::fixed, 5);
+                return r.ec != std::errc() || __msan_test_shadow(buf, r.ptr - buf) != -1;
+            }
+            """,
+        )
+        msan = ("-m", "msan")
+        paths = set()
+        for flags in ((), msan, ("-m", "build_runtime")):
+            exe = self.output("//probe:app", *flags)
+            log = self.buck2("log", "what-ran")
+            self.assertEqual(log.count("(llvm_runtime)"), int(bool(flags)), log[-1000:])
+            subprocess.run([exe], check=True)
+            if flags == msan:
+                result = subprocess.run(
+                    [exe, "uninitialized"],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    env=dict(os.environ, MSAN_OPTIONS="exitcode=86"),
+                )
+                self.assertEqual(result.returncode, 86, result.stderr)
+                self.assertIn("use-of-uninitialized-value", result.stderr)
+            root = self.output("toolchains//:runtime", *flags) if flags else seed
+            self.check_std_inputs(root, triple, flags, paths)
+        self.assertEqual(len(paths), 6)
+        self.assert_program("//probe:shadow", 0, *msan)
+        self.assert_program("//probe:app", 0, *msan, "-m", "release")
+        self.assertNotIn("(llvm_runtime)", self.buck2("log", "what-ran"))
+
+        entries = self.read("//probe:app[compilation-database]", *msan)
+        args = self.arguments(entries[0])
+        self.assertIn("-g", args)
+        self.assertNotIn("-gline-tables-only", args)
+        self.assertNotIn("-fPIE", args)
+        self.write(
+            "buck/toolchains/BUCK",
+            f'''load("@toolchains//:workspace.bzl", "cpp_toolchains")
+cpp_toolchains(runtime_prefix="{seed}", runtime_linkage="shared")
+''',
+        )
+        exe = self.output("//probe:app")
+        needed = subprocess.check_output(["readelf", "-d", exe], text=True)
+        self.assertIn("libc++.so.1", needed)
+        subprocess.run(
+            [exe],
+            check=True,
+            env=dict(os.environ, LD_LIBRARY_PATH=str(seed / "lib" / triple)),
+        )
+
+    def check_std_inputs(self, root, triple, flags, paths):
+        clang = Path(self.prefix) / "bin/clang"
+        base = []
+        for name in ("std", "std.compat"):
+            pcm = self.output("rules_cppm//:" + name, *flags)
+            paths.add(pcm)
+            info = subprocess.check_output(
+                [clang, "-module-file-info", *base, pcm], cwd=self.work, text=True
+            )
+            files = {
+                Path(line.split("Input file: ", 1)[1].split(" [")[0]).resolve()
+                for line in info.splitlines()
+                if "Input file: " in line
+            }
+            self.assertIn(root.resolve() / f"share/libc++/v1/{name}.cppm", files)
+            if name == "std":
+                self.assertIn(
+                    root.resolve() / f"include/{triple}/c++/v1/__config_site", files
+                )
+                base = [f"-fmodule-file=std={pcm}"]
+
+    def test_execution(self):
+        self.write(
+            "buck/toolchains/BUCK",
+            """
+            load("@toolchains//:workspace.bzl", "cpp_toolchains")
+            http_archive(name="el", urls=["https://invalid.example/el.tar.zst"], sha256="a"*64)
+            http_archive(name="lib", urls=["https://invalid.example/lib.tar.zst"], sha256="b"*64)
+            cpp_toolchains()
+        """,
+        )
+        self.write(
+            "gen/BUCK",
+            """
+            cxx_binary(name="codegen", srcs=["main.cc"])
+            genrule(name="header", cmd="$(exe :codegen) > $OUT", out="gen.h")
+            cxx_library(name="target", srcs=["lib.cc"], headers={"gen.h":":header"})
+            cxx_library(name="pure", srcs=["pure.cc"])
+        """,
+        )
+        self.write(
+            "gen/main.cc", '#include <cstdio>\nint main(){ puts("#define N 7"); }'
+        )
+        self.write("gen/lib.cc", '#include "gen.h"\nint x = N;')
+        self.write("gen/pure.cc", "int x;")
+
+        def profiles(*names):
+            entries = {
+                name: ("aarch64" if name == "arm" else "x86_64") for name in names
+            }
+            self.write(
+                "buck/toolchains/targets.bzl",
+                "TARGETS = {"
+                + ",".join(
+                    f'"{name}":struct(triple="{arch}-unknown-linux-gnu", sysroot=":el", runtime=":lib")'
+                    for name, arch in entries.items()
+                )
+                + "}",
+            )
+
+        def graph(label, *flags, **kw):
+            return self.buck2(
+                "cquery",
+                f'filter("toolchains//:cxx$",deps(//gen:{label}))',
+                "-m",
+                "arm",
+                "--json",
+                "--output-attribute",
+                "runtime_info",
+                *flags,
+                **kw,
+            )
+
+        for names in [("arm",), ("arm", "one", "two")]:
+            profiles(*names)
+            self.assertIn("aarch64", graph("pure"))
+            graph("target", error="requires one host SDK")
+        for names, flags in [
+            (("arm", "one"), ()),
+            (("one", "arm"), ()),
+            (("arm", "one", "two"), ("-c", "rules_cppm.host_sdk=one")),
+        ]:
+            profiles(*names)
+            profiles_used = [
+                x["runtime_info"]["profile"]
+                for x in json.loads(graph("target", *flags)).values()
+            ]
+            self.assertCountEqual(profiles_used, ["arm", "one"])
