@@ -60,3 +60,39 @@ To test changes before publication, copy the [rules directory](rules/)
 into a consumer workspace at `local/compiler`, set
 `local_paths = {"rules_cpp_toolchain": "local/compiler"}` in `module()`
 and regenerate the lock. Publish the contents of `rules/` as the cell root.
+
+## Host tools in cross builds
+
+A target SDK controls compilation for the requested platform. An executable
+used by a `genrule` through `$(exe :codegen)`, such as a FlatBuffers
+generator, runs with a GNU SDK matching the Linux host CPU. Register a
+native profile alongside the cross profile. A single native match is
+selected regardless of declaration order. If several profiles match,
+select one by name in the root configuration.
+
+```ini
+[rules_cppm]
+host_sdk = native
+```
+
+A workspace with only cross profiles can build targets that need no C++
+execution dependencies. Inspect the generator and target profiles together
+with `./buck2 cquery 'filter("toolchains//:cxx$",deps(//gen:target))' -m arm --json --output-attribute runtime_info`.
+The first profile remains the default for target code.
+
+## SDK tests
+
+On x86-64 Linux, check out `registry` as `buckmod-registry` and
+`rules_cppm` alongside this repository. The
+[consumer workflow](.github/workflows/consumer.yml) pins the launcher
+through the example and lists the system packages. Install DotSlash and
+run `python3 -m unittest discover -s tests -v`. Graph tests inspect
+configured actions and projected runtime keys using inert archive URLs.
+
+To also compile runtimes, set `LLVM_PREFIX`, `SDK_SYSROOT`,
+`SDK_RUNTIME_PREFIX` and `SDK_RUNTIME_SOURCES` to absolute paths to a
+matching clangup Linux Clang installation, GNU sysroot, extracted
+libc++ runtime and runtime sources. The source can be a directory or
+tar archive. Set `SDK_RUNTIME_JOBS` to control parallelism. The same test
+command checks static and shared linking, inspects the standard module
+inputs and runs both initialized and deliberately uninitialized MSan probes.
