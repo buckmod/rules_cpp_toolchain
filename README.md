@@ -96,3 +96,17 @@ libc++ runtime and runtime sources. The source can be a directory or
 tar archive. Set `SDK_RUNTIME_JOBS` to control parallelism. The same test
 command checks static and shared linking, inspects the standard module
 inputs and runs both initialized and deliberately uninitialized MSan probes.
+
+To run the cross-generator probe on x86-64 Linux, use the same
+`LLVM_PREFIX`. Set `SDK_HOST_SYSROOT` and `SDK_HOST_RUNTIME` to the
+x86-64 EL7 and libc++ archives, and `SDK_ARM_SYSROOT` and
+`SDK_ARM_RUNTIME` to the AArch64 EL8 and libc++ archives. Use the
+published `.tar.zst` files for these four variables.
+
+```sh
+python3 -m unittest discover -s tests -v -k test_cross_generator
+```
+
+The first profile targets ARM64. The generator requires x86-64 at
+compile time and runs on the host. The application includes the generated
+header and requires AArch64. The test checks its ELF machine field.
