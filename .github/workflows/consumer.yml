@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: buckmod/buck2-cpp-starter
-          ref: 6d5a980b4bf0a6d86b8d943f75ef14baad8b3ede # v0.1.0
+          ref: 92af7452c9afaad1e86163a621c97abb7d7957ea # v0.2.0
           path: buck2-cpp-starter
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803

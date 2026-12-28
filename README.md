@@ -7,7 +7,7 @@ dependencies.
 
 ## Register the toolchain
 
-The [C++ starter](https://github.com/buckmod/buck2-cpp-starter/tree/v0.1.0)
+The [C++ starter](https://github.com/buckmod/buck2-cpp-starter/tree/v0.2.0)
 registers this package once in the root `MODULE.bzl`. Its `toolchains`
 list contains `toolchain("rules_cpp_toolchain", git(...))`. Buckmod
 binds the selected implementation to `@cxx_rules` for the root and the
@@ -83,7 +83,7 @@ The first profile remains the default for target code.
 
 ## SDK tests
 
-On x86-64 Linux, check out `buck2-cpp-starter` at `v0.1.0` and
+On x86-64 Linux, check out `buck2-cpp-starter` at `v0.2.0` and
 `rules_cppm` alongside this repository. The tests use the starter's
 launcher and application with the local toolchain and module rules.
 The [consumer workflow](.github/workflows/consumer.yml) pins the
