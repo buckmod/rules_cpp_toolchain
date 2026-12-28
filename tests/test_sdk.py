@@ -43,7 +43,7 @@ class Runtime(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.work = Path(temp.name) / "consumer"
         shutil.copytree(
-            SOURCES / "buckmod-registry/examples/cpp",
+            SOURCES / "buckmod/templates/cpp",
             self.work,
             ignore=shutil.ignore_patterns(
                 "buck-out", ".buckconfig.local", ".buckconfig.d", ".buckmod"

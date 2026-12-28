@@ -24,9 +24,9 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          repository: buckmod/registry
-          ref: 506939f70d76d1164ecb69302bafcafe5c75ca5c
-          path: buckmod-registry
+          repository: buckmod/buckmod
+          ref: ${{ vars.BUCKMOD_REF || '9c038d788b0de982787ecdf82df1696a2c042a3d' }}
+          path: buckmod
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:

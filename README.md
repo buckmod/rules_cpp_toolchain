@@ -7,7 +7,7 @@ dependencies.
 
 ## Register the toolchain
 
-The [Git starter](https://github.com/buckmod/registry#create-a-git-workspace)
+The [Git starter](https://github.com/buckmod/buckmod/blob/main/docs/workspaces.md#create-a-git-workspace)
 registers this package once in the root `MODULE.bzl`. Its `toolchains`
 list contains `toolchain("rules_cpp_toolchain", git(...))`. Buckmod
 binds the selected implementation to `@cxx_rules` for the root and the
@@ -83,7 +83,7 @@ The first profile remains the default for target code.
 
 ## SDK tests
 
-On x86-64 Linux, check out `registry` as `buckmod-registry` and
+On x86-64 Linux, check out `buckmod` and
 `rules_cppm` alongside this repository. The
 [consumer workflow](.github/workflows/consumer.yml) pins the launcher
 through the example and lists the system packages. Install DotSlash and
