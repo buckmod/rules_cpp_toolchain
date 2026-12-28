@@ -55,7 +55,7 @@ Use the project launcher from the consumer workspace.
 ./buck2 bxl cxx_rules//explain.bxl:explain -m release -- --target root//app:app
 ```
 
-The last command requires `cpp_devtools` as a development dependency.
+The C++ role provides `cpp explain` independently of the editor tools.
 To test changes before publication, copy the [rules directory](.)
 into a consumer workspace at `local/compiler`, set
 `local_paths = {"rules_cpp_toolchain": "local/compiler"}` in `module()`
