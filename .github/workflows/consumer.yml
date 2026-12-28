@@ -25,13 +25,13 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: buckmod/registry
-          ref: f069db53a33156165014c29a05166e2c01eeb41a
+          ref: 5b45bf64ff6333fd4aaf68016eafe2da3e0fd748
           path: buckmod-registry
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: buckmod/rules_cppm
-          ref: 99c673f28721deeadbfb4112a2ff688addfec669
+          ref: ad3924e53f4d702c5d421891b05fc25c49c1db82
           path: rules_cppm
           persist-credentials: false
       - name: Install DotSlash
