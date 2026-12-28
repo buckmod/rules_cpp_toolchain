@@ -43,10 +43,19 @@ class Runtime(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.work = Path(temp.name) / "consumer"
         shutil.copytree(
-            SOURCES / "buckmod/templates/cpp",
+            SOURCES / "buck2-cpp-starter",
             self.work,
             ignore=shutil.ignore_patterns(
-                "buck-out", ".buckconfig.local", ".buckconfig.d", ".buckmod"
+                ".git",
+                ".github",
+                ".buckconfig.local",
+                ".buckconfig.d",
+                ".buckmod",
+                ".buck2-commands",
+                "buck-out",
+                "compile_commands.json",
+                "copier.yml",
+                "*.jinja",
             ),
         )
         for name in ("rules_cppm", "rules_cpp_toolchain"):
@@ -135,16 +144,16 @@ llvm_prefix = {self.prefix}""",
                 "allow_cache_upload=True"
             )
 
-        for platform in (
+        for label in (
             "//buck/platforms:cache",
             "root//buck/platforms:cache",
             "//buck/platforms:worker",
             "prelude//platforms:default",
         ):
-            self.assertEqual(policy(platform), (False, 0))
+            self.assertEqual(policy(label), (False, 0))
             self.assertEqual(
                 policy(
-                    platform,
+                    label,
                     "-c",
                     "cxx.portable_bmi=true",
                     "-c",
@@ -333,7 +342,7 @@ llvm_prefix = {self.prefix}""",
     @unittest.skipUnless(platform.system() == "Linux", "Linux SDK profiles")
     def test_registered_sdk(self):
         triple = platform.machine() + "-unknown-linux-gnu"
-        sdk = dict(triple=triple, sysroot=":cxx_root", linkage="static", cpu="")
+        sdk = {"triple": triple, "sysroot": ":cxx_root", "linkage": "static", "cpu": ""}
         profiles = [
             ["native", dict(sdk, runtime=":cxx_binary")],
             ["custom", dict(sdk, runtime=None)],
