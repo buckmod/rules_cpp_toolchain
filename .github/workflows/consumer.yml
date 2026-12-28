@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: buckmod/rules_cppm
-          ref: 04aeaea17804faf4158f281f97c3f06ca5e260bd
+          ref: d7de4697473ae9c4c8e79b917979eec7c02a3d6e
           path: rules_cppm
           persist-credentials: false
       - name: Install DotSlash
