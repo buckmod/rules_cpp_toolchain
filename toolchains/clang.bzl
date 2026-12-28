@@ -2,7 +2,7 @@
 
 load("@prelude//cxx:cxx_toolchain_types.bzl", "LinkerType")
 load("@prelude//toolchains:cxx.bzl", "CxxToolsInfo", "cxx_tools_info_toolchain", "system_cxx_toolchain")
-load(":common.bzl", "configured_toolchain", "project_flags", "shared_cache", _select = "config_value")
+load(":common.bzl", "configured_toolchain", "project_flags", _select = "config_value")
 load("@rules_cppm//:toolchain.bzl", "module_toolchain", "toolchain_root")
 load("//config:sdk.bzl", "native_triple")
 load(":runtime.bzl", "runtime_flags", "sdk_path", "target_flags")
@@ -32,6 +32,8 @@ def _llvm_tools_impl(ctx):
 _llvm_tools = rule(impl = _llvm_tools_impl, attrs = {"distribution": attrs.dep()})
 
 def clang_toolchains(
+        portable_bmi = False,
+        allow_cache_upload = None,
         prefix = None,
         standard = "23",
         compile_flags = [],
@@ -109,7 +111,7 @@ def clang_toolchains(
     })
     cxx = compile + sdk.cxx + flags.cxx + runtime + _select("stdlib", {"libc++": hardening})
     # A cached PCM can outlive the workspace that supplied its headers.
-    if shared_cache() or read_root_config("build", "execution_platforms") == "//buck/platforms:remote":
+    if portable_bmi:
         cxx = cxx + ["-Xclang", "-fmodules-embed-all-files"]
     if host_info().os.is_macos:
         config = get_root_cell_name() + "//buck/config:"
@@ -152,6 +154,7 @@ def clang_toolchains(
         **tools
     )
     configured_toolchain(
+        allow_cache_upload = allow_cache_upload,
         prefix = prefix,
         distribution = distribution,
         runtime_dependency_handling = runtime_dependency_handling,

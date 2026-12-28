@@ -1,0 +1,62 @@
+"""Read the configured toolchain and its actual runtime transition, optionally materializing a linked artifact."""
+
+_SECTION = "buckmod_toolchain_cxx"
+_PROFILES = dict(json.decode(read_root_config(_SECTION, "profiles", "[]")))
+_ARTIFACTS = json.decode(read_root_config(_SECTION, "artifacts", "{}"))
+
+def _audit_baseline(info):
+    profile = _PROFILES.get(info.get("profile"))
+    if not profile or not profile.get("sysroot"):
+        return None
+    label = profile["sysroot"]
+    if not label.startswith(":cxx_"):
+        fail("Missing registered sysroot artifact for " + label)
+    pin = _ARTIFACTS[label[len(":cxx_"):]]
+    contract = pin["sdk"]
+    if contract["role"] != "sysroot" or pin["target"] != info["triple"] or not contract.get("abi"):
+        fail("Mismatched SDK baseline for " + label)
+    return contract["abi"]
+
+def _axes(node):
+    cfg = node.configuration_info()
+    return {str(k): str(v.label) for k, v in cfg.constraints.items()} if cfg else {}
+
+def _explain(ctx):
+    target = ctx.configured_targets(ctx.cli_args.target, modifiers = ctx.modifiers)
+    axes = _axes(target)
+    tools = [
+        node
+        for node in ctx.cquery().deps(target)
+        if str(node.label.raw_target()) == "toolchains//:cxx" and _axes(node) == axes
+    ]
+    if len(tools) != 1 or tools[0].get_attr("runtime_info") == None:
+        fail("Expected a C++ target configured with rules_cpp_toolchain")
+    ctx.analysis(tools[0])
+    info = tools[0].get_attr("runtime_info")
+    result = {
+        "target": str(target.label),
+        "constraints": axes,
+        "settings": tools[0].get_attr("settings"),
+        "runtime": info,
+    }
+    for dep in ctx.cquery().deps(tools[0]):
+        label = str(dep.label.raw_target())
+        if label == "toolchains//:runtime_msan" or (label == "toolchains//:runtime_base" and info["strategy"] == "source"):
+            retained = _axes(dep)
+            result["projected"] = retained
+            result["removed"] = {k: v for k, v in axes.items() if k not in retained}
+            seed = dep.get_attr("seed")
+            if seed:
+                result["seed"] = str(seed)
+    if ctx.cli_args.audit:
+        outputs = ctx.analysis(target).providers()[DefaultInfo].default_outputs
+        if len(outputs) != 1:
+            fail("Expected a single linked ELF output")
+        result["abi"] = _audit_baseline(info)
+        result["artifact"] = ctx.output.ensure(outputs[0])
+    ctx.output.print_json(result)
+
+explain = bxl_main(
+    impl = _explain,
+    cli_args = {"target": cli_args.target_label(), "audit": cli_args.bool(default = False)},
+)

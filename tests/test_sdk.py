@@ -29,8 +29,8 @@ prelude = bundled
 strict_cell_mappings = true
 
 [cell_mappings]
-root = prelude,rules_cppm,rules_cpp_toolchain,toolchains
-toolchains = prelude,root,rules_cpp_toolchain
+root = prelude,rules_cppm,cxx_rules=rules_cpp_toolchain,toolchains
+toolchains = prelude,root,cxx_rules=rules_cpp_toolchain
 rules_cpp_toolchain = prelude,rules_cppm,toolchains
 rules_cppm = prelude,toolchains
 prelude = toolchains,config=prelude,ovr_config=prelude,fbcode=none,fbcode_macros=none,fbsource=none,buck=none
@@ -50,7 +50,17 @@ class Runtime(unittest.TestCase):
             ),
         )
         for name in ("rules_cppm", "rules_cpp_toolchain"):
-            shutil.copytree(SOURCES / name / "rules", self.work / "local" / name)
+            shutil.copytree(
+                SOURCES / name,
+                self.work / "local" / name,
+                ignore=shutil.ignore_patterns(
+                    ".git",
+                    "buck-out",
+                    "__pycache__",
+                    ".buckconfig.local",
+                    ".ruff_cache",
+                ),
+            )
         config = self.work / ".buckconfig"
         config.write_text(
             CELLS + "\n[build]" + config.read_text().split("[build]", 1)[1]
@@ -99,6 +109,52 @@ llvm_prefix = {self.prefix}""",
             self.assertNotEqual(run.returncode, 0, log)
             self.assertIn(error, log)
         return run.stdout
+
+    def test_cache_policy(self):
+        self.write(
+            "buck/platforms/BUCK",
+            """
+            load("@toolchains//:workspace.bzl", "remote_platform")
+            remote_platform(name="cache", properties={}, execute_remotely=False)
+            remote_platform(name="worker", properties={})
+        """,
+        )
+
+        def policy(platform, *options):
+            flags = ("-c", "build.execution_platforms=" + platform, *options)
+            info = self.buck2("audit", "providers", "toolchains//:cxx", *flags)
+            actions = self.buck2(
+                "aquery",
+                "deps(//app:app)",
+                "--json",
+                "--output-attribute",
+                ".*",
+                *flags,
+            )
+            return "-fmodules-embed-all-files" in actions, info.count(
+                "allow_cache_upload=True"
+            )
+
+        for platform in (
+            "//buck/platforms:cache",
+            "root//buck/platforms:cache",
+            "//buck/platforms:worker",
+            "prelude//platforms:default",
+        ):
+            self.assertEqual(policy(platform), (False, 0))
+            self.assertEqual(
+                policy(
+                    platform,
+                    "-c",
+                    "cxx.portable_bmi=true",
+                    "-c",
+                    "cxx.allow_cache_upload=true",
+                ),
+                (True, 2),
+            )
+        self.assertEqual(
+            policy("//buck/platforms:cache", "-c", "cxx.portable_bmi=true"), (True, 0)
+        )
 
     def output(self, target, *flags):
         line = self.buck2("build", target, "--show-output", *flags)

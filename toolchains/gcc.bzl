@@ -5,6 +5,7 @@ load(":common.bzl", "configured_toolchain", "project_flags", _select = "config_v
 load("@rules_cppm//:toolchain.bzl", "module_toolchain")
 
 def gcc_toolchains(
+        allow_cache_upload = None,
         prefix = None,
         standard = "23",
         compile_flags = [],
@@ -53,7 +54,7 @@ def gcc_toolchains(
         link_flags = ["-fuse-ld=bfd"] + common + link_flags,
         visibility = ["PUBLIC"],
     )
-    configured_toolchain(gcc = True, runtime_dependency_handling = runtime_dependency_handling, runtime_info = {"compiler": "gcc", "standard": standard, "strategy": "system", "unwindlib": "libgcc"})
+    configured_toolchain(allow_cache_upload = allow_cache_upload, gcc = True, runtime_dependency_handling = runtime_dependency_handling, runtime_info = {"compiler": "gcc", "standard": standard, "strategy": "system", "unwindlib": "libgcc"})
     module_toolchain(
         name = "modules",
         prefix = prefix,

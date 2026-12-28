@@ -7,7 +7,15 @@ load(":clang.bzl", "clang_toolchains")
 load(":common.bzl", "common_toolchains")
 load(":gcc.bzl", "gcc_toolchains")
 
-def cpp_toolchains(*, register_python = True, **kwargs):
+def _policy(key, default):
+    value = read_root_config("cxx", key)
+    if value == None:
+        return default
+    if value not in ["true", "false"]:
+        fail("Expected a boolean for [cxx] " + key)
+    return value == "true"
+
+def cpp_toolchains(*, register_python = True, portable_bmi = None, allow_cache_upload = None, **kwargs):
     """Register the workspace toolchains once in toolchains//:."""
     if get_cell_name() != "toolchains" or get_base_path():
         fail("Register C++ toolchains only at toolchains//:")
@@ -38,7 +46,11 @@ def cpp_toolchains(*, register_python = True, **kwargs):
         if type(value) == "string" and (value.startswith(":") or "//" in value):
             _input(name = name, archive = value)
             kwargs[key] = ":" + name
-    compiler(**kwargs)
+    if COMPILER == "clang":
+        kwargs["portable_bmi"] = _policy("portable_bmi", False) if portable_bmi == None else portable_bmi
+    elif portable_bmi:
+        fail("portable_bmi requires Clang")
+    compiler(allow_cache_upload = _policy("allow_cache_upload", None) if allow_cache_upload == None else allow_cache_upload, **kwargs)
 
 def _input_impl(ctx):
     if not ctx.attrs.archive:

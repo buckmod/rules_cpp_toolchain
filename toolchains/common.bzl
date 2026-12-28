@@ -9,9 +9,6 @@ load("@prelude//toolchains:remote_test_execution.bzl", "remote_test_execution_to
 load("@rules_cppm//:toolchain.bzl", "toolchain_root")
 load("//config:backend.bzl", "CONSTRAINTS")
 
-def shared_cache():
-    return read_root_config("build", "execution_platforms") == "//buck/platforms:cache"
-
 def config_value(axis, settings, default = []):
     config = get_root_cell_name() + "//buck/config:"
     values = {config + "{}[{}]".format(axis, key): value for key, value in settings.items()}
@@ -49,11 +46,11 @@ def _fields(info, **overrides):
 def _configured_cxx(ctx):
     base = ctx.attrs.base[CxxToolchainInfo]
     platform = ctx.attrs.base[CxxPlatformInfo]
-    if ctx.attrs.upload:
+    if ctx.attrs.upload != None:
         base = CxxToolchainInfo(**_fields(
             base,
-            c_compiler_info = CCompilerInfo(**_fields(base.c_compiler_info, allow_cache_upload = True)),
-            cxx_compiler_info = CxxCompilerInfo(**_fields(base.cxx_compiler_info, allow_cache_upload = True)),
+            c_compiler_info = CCompilerInfo(**_fields(base.c_compiler_info, allow_cache_upload = ctx.attrs.upload)),
+            cxx_compiler_info = CxxCompilerInfo(**_fields(base.cxx_compiler_info, allow_cache_upload = ctx.attrs.upload)),
         ))
     if ctx.attrs.runtime_dependency_handling:
         base = CxxToolchainInfo(**_fields(
@@ -80,7 +77,7 @@ _configured_toolchain = rule(
     impl = _configured_cxx,
     is_toolchain_rule = True,
     attrs = {
-        "upload": attrs.bool(),
+        "upload": attrs.option(attrs.bool(), default = None),
         "settings": attrs.dict(attrs.string(), attrs.string()),
         "runtime_info": attrs.dict(attrs.string(), attrs.string()),
         "base": attrs.toolchain_dep(providers = [CxxToolchainInfo, CxxPlatformInfo]),
@@ -93,11 +90,11 @@ _configured_toolchain = rule(
     },
 )
 
-def configured_toolchain(prefix = None, distribution = None, gcc = False, runtime_dependency_handling = None, runtime_info = {}):
+def configured_toolchain(allow_cache_upload = None, prefix = None, distribution = None, gcc = False, runtime_dependency_handling = None, runtime_info = {}):
     _configured_toolchain(
         name = "cxx",
         base = ":cxx_base",
-        upload = shared_cache(),
+        upload = allow_cache_upload,
         # Buck2 omits implicit constraint defaults from configuration_info().
         settings = {
             axis: config_value(axis, {value: value for value in values}, values[0])

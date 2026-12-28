@@ -1,6 +1,6 @@
 # rules_cpp_toolchain
 
-The [rules cell](rules/) registers C++ toolchains for the Buck2 Prelude
+The [rules cell](.) registers C++ toolchains for the Buck2 Prelude
 and `rules_cppm`. The workspace chooses the compiler, SDK and defaults
 once. Libraries use the workspace's `toolchains` cell when built as
 dependencies.
@@ -15,8 +15,8 @@ load("@buckmod//:defs.bzl", "module", "toolchain")
 
 manifest = module(
     "app",
-    deps = {"rules_cppm": "0.8.0"},
-    toolchains = [toolchain("rules_cpp_toolchain", "1")],
+    deps = {"rules_cppm": "0.9.0"},
+    toolchains = [toolchain("rules_cpp_toolchain", "2")],
 )
 ```
 
@@ -31,10 +31,10 @@ owns the following entry points.
 | `buck/toolchains/config.bzl` and `workspace.bzl` | Expose the workspace configuration to dependencies and guard root registrations. |
 | `buck/toolchains/targets.bzl` | Define local Linux SDK profiles or leave `TARGETS = {}` for the registered profiles. |
 
-The [compiler selector](rules/config/backend.bzl) reads
+The [compiler selector](config/backend.bzl) reads
 `[rules_cppm] compiler` from the root configuration. It defaults to
 `clang`. Set it to `gcc` in `.buckconfig.local` for an installed GCC.
-The [SDK registration](rules/config/registration.bzl) can also select
+The [SDK registration](config/registration.bzl) can also select
 a pinned Linux Clang archive through the Buckmod clangup extension.
 Choose one source for the SDK profiles. The first profile is the default.
 
@@ -52,14 +52,14 @@ Use the project launcher from the consumer workspace.
 ```sh
 ./buck2 run //app:app
 ./buck2 run //app:app -m release
-./buck2 bxl cpp_devtools//explain.bxl:explain -m release -- --target root//app:app
+./buck2 bxl cxx_rules//explain.bxl:explain -m release -- --target root//app:app
 ```
 
 The last command requires `cpp_devtools` as a development dependency.
-To test changes before publication, copy the [rules directory](rules/)
+To test changes before publication, copy the [rules directory](.)
 into a consumer workspace at `local/compiler`, set
 `local_paths = {"rules_cpp_toolchain": "local/compiler"}` in `module()`
-and regenerate the lock. Publish the contents of `rules/` as the cell root.
+and regenerate the lock. The repository root is the cell root.
 
 ## Host tools in cross builds
 
@@ -110,3 +110,21 @@ python3 -m unittest discover -s tests -v -k test_cross_generator
 The first profile targets ARM64. The generator requires x86-64 at
 compile time and runs on the host. The application includes the generated
 header and requires AArch64. The test checks its ELF machine field.
+
+## Cache and portable modules
+
+Execution platforms select where actions run. To share Clang BMIs across
+checkout paths with the same toolchain and system environment, configure
+`.buckconfig.local`.
+
+```ini
+[cxx]
+portable_bmi = true
+allow_cache_upload = true
+```
+
+`portable_bmi` embeds referenced files in Clang modules. It defaults to
+false. GCC uses its own CMI format. An unset upload preference inherits
+Prelude policy. Explicit arguments to `cpp_toolchains()` take precedence
+over these settings. Individual targets can override uploads.
+The execution platform must permit cache uploads.
