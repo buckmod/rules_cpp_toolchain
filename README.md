@@ -7,21 +7,19 @@ dependencies.
 
 ## Register the toolchain
 
-In a Buckmod workspace, register the C++ role in the root `MODULE.bzl`.
-Declare `rules_cppm` directly if your build files load it.
+The [Git starter](https://github.com/buckmod/registry#create-a-git-workspace)
+registers this package once in the root `MODULE.bzl`. Its `toolchains`
+list contains `toolchain("rules_cpp_toolchain", git(...))`. Buckmod
+binds the selected implementation to `@cxx_rules` for the root and the
+`toolchains` cell. A published snapshot can supply an exact version
+instead of a Git pin. See [workspace toolchains](https://github.com/buckmod/buckmod/blob/main/docs/toolchains.md)
+for both dependency sources and SDK inputs.
 
-```python
-load("@buckmod//:defs.bzl", "module", "toolchain")
-
-manifest = module(
-    "app",
-    deps = {"rules_cppm": "0.9.0"},
-    toolchains = [toolchain("rules_cpp_toolchain", "0.1.0")],
-)
-```
-
-Start with `examples/cpp` in the `buckmod-registry` checkout. Its root
-owns the following entry points.
+Libraries declare `rules_cppm` in `deps` and request
+`platform = ["prelude", "toolchains"]`. Their own toolchain registrations
+apply only during standalone development. For example, the starter exposes
+`toolchains//:asan` so a library can select its sanitizer backend while
+the root owns the constraint.
 
 | Workspace file | Responsibility |
 | --- | --- |
@@ -52,14 +50,17 @@ Use the project launcher from the consumer workspace.
 ```sh
 ./buck2 run //app:app
 ./buck2 run //app:app -m release
-./buck2 bxl cxx_rules//explain.bxl:explain -m release -- --target root//app:app
+./buck2 cpp explain -m release --target root//app:app
 ```
 
 The C++ role provides `cpp explain` independently of the editor tools.
 To test changes before publication, copy the [rules directory](.)
 into a consumer workspace at `local/compiler`, set
-`local_paths = {"rules_cpp_toolchain": "local/compiler"}` in `module()`
-and regenerate the lock. The repository root is the cell root.
+`overrides = {"rules_cpp_toolchain": local("local/compiler")}` in
+the root `module()` and load `local` from `@buckmod//:defs.bzl`.
+Run `./buck2 mod resolve` and `./buck2 mod check`. This reads the
+checkout's own manifest. Use `local_paths` only when keeping a registry
+record's dependency edges.
 
 ## Host tools in cross builds
 
