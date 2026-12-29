@@ -21,7 +21,7 @@ jobs:
   publish:
     runs-on: ubuntu-24.04
     steps:
-      - uses: buckmod/buckmod/publish@e685926a469cfa0e8ed4ee3745aab48525fae5f7 # v0.2.0
+      - uses: buckmod/buckmod/publish@2e95d9433db56b19de1932461c7526d235411e7d
         with:
           operation: ${{ inputs.operation || 'publish' }}
           version: ${{ inputs.version }}
