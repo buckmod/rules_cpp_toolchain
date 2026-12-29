@@ -35,8 +35,15 @@ The [compiler selector](config/backend.bzl) reads
 `[rules_cppm] compiler` from the root configuration. It defaults to
 `clang`. Set it to `gcc` in `.buckconfig.local` for an installed GCC.
 The [SDK registration](config/registration.bzl) can also select
-a pinned Linux Clang archive through the Buckmod clangup extension.
+a pinned Linux Clang archive. The root manifest loads the
+[SDK adapter](clangup.bzl) from `//buck:clangup.bzl` before the toolchain
+cell exists. Keep that file in sync with this package when updating it.
 Choose one source for the SDK profiles. The first profile is the default.
+
+For Git pins, supply [explicit release records](https://github.com/buckmod/buckmod/blob/main/docs/toolchains.md#use-direct-sources)
+and run `./buck2 mod resolve`. A registry can supply the same records
+through `buckmod sync` if its operator has imported the requested SDKs.
+Commit the lock with the manifest and any local release records.
 
 When building a runtime from source, the build action runs locally by
 default. To share it across workers, supply the compiler distribution,
@@ -50,12 +57,16 @@ Buck2 uses a new action key.
 Use the project launcher from the consumer workspace.
 
 ```sh
+./buck2 mod check
+./buck2 mod explain cxx_rules
 ./buck2 run //app:app
 ./buck2 run //app:app -m release
 ./buck2 bxl explain -m release -- --target root//app:app
 ```
 
-The C++ role provides `bxl explain` independently of the editor tools.
+`mod explain cxx_rules` identifies the selected rule package. The starter's
+`bxl explain` alias queries the configured target through that package.
+It remains available when the root omits `cpp_devtools`.
 To test changes before publication, copy the [rules directory](.)
 into a consumer workspace at `local/compiler`, set
 `overrides = {"buckmod/rules_cpp_toolchain": local("local/compiler")}` in
