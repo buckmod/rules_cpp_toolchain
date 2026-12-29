@@ -1,22 +1,5 @@
 """Read the configured toolchain and its actual runtime transition, optionally materializing a linked artifact."""
 
-_SECTION = "buckmod_toolchain_cxx"
-_PROFILES = dict(json.decode(read_root_config(_SECTION, "profiles", "[]")))
-_ARTIFACTS = json.decode(read_root_config(_SECTION, "artifacts", "{}"))
-
-def _audit_baseline(info):
-    profile = _PROFILES.get(info.get("profile"))
-    if not profile or not profile.get("sysroot"):
-        return None
-    label = profile["sysroot"]
-    if not label.startswith(":cxx_"):
-        fail("Missing registered sysroot artifact for " + label)
-    pin = _ARTIFACTS[label[len(":cxx_"):]]
-    contract = pin["sdk"]
-    if contract["role"] != "sysroot" or pin["target"] != info["triple"] or not contract.get("abi"):
-        fail("Mismatched SDK baseline for " + label)
-    return contract["abi"]
-
 def _axes(node):
     cfg = node.configuration_info()
     return {str(k): str(v.label) for k, v in cfg.constraints.items()} if cfg else {}
@@ -37,7 +20,7 @@ def _explain(ctx):
         "target": str(target.label),
         "constraints": axes,
         "settings": tools[0].get_attr("settings"),
-        "runtime": info,
+        "runtime": {k: v for k, v in info.items() if k != "abi"},
     }
     for dep in ctx.cquery().deps(tools[0]):
         label = str(dep.label.raw_target())
@@ -52,7 +35,7 @@ def _explain(ctx):
         outputs = ctx.analysis(target).providers()[DefaultInfo].default_outputs
         if len(outputs) != 1:
             fail("Expected a single linked ELF output")
-        result["abi"] = _audit_baseline(info)
+        result["abi"] = json.decode(info["abi"]) if info.get("abi") else None
         result["artifact"] = ctx.output.ensure(outputs[0])
     ctx.output.print_json(result)
 

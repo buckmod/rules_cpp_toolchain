@@ -3,7 +3,7 @@
 load("@prelude//cxx:cxx_toolchain_types.bzl", "LinkerType")
 load("@prelude//toolchains:cxx.bzl", "CxxToolsInfo", "cxx_tools_info_toolchain", "system_cxx_toolchain")
 load(":common.bzl", "configured_toolchain", "project_flags", _select = "config_value")
-load("@rules_cppm//:toolchain.bzl", "module_toolchain", "toolchain_root")
+load("@prelude//cxx/modules:toolchain.bzl", "module_toolchain", "toolchain_root")
 load("//config:sdk.bzl", "native_triple")
 load(":runtime.bzl", "runtime_flags", "sdk_path", "target_flags")
 
@@ -32,6 +32,9 @@ def _llvm_tools_impl(ctx):
 _llvm_tools = rule(impl = _llvm_tools_impl, attrs = {"distribution": attrs.dep()})
 
 def clang_toolchains(
+        targets = {},
+        select_sdk = None,
+        unwind_dir = "",
         portable_bmi = False,
         allow_cache_upload = None,
         prefix = None,
@@ -65,7 +68,7 @@ def clang_toolchains(
         tools = {"cxx_tools_info": ":llvm_tools"}
     else:
         if prefix == None:
-            prefix = read_root_config("rules_cppm", "llvm_prefix", "/usr")
+            prefix = "/usr"
         if not prefix.startswith("/"):
             fail("Expected an absolute LLVM prefix")
         llvm = prefix + "/bin/"
@@ -92,7 +95,7 @@ def clang_toolchains(
             fail("Split LLVM runtimes require Linux")
         sdk = struct(target = target_flags(target_triple, sdk_path(sysroot)), compile = [], cxx = [], link = [])
     else:
-        sdk = runtime_flags(prefix, distribution, target_triple, sysroot, runtime_prefix, runtime_sources, runtime_jobs, runtime_linkage, runtime_environment)
+        sdk = runtime_flags(targets, select_sdk, prefix, distribution, target_triple, sysroot, runtime_prefix, runtime_sources, runtime_jobs, runtime_linkage, runtime_environment)
         common = common + _select("sanitizer", {"memory": ["-fsanitize=memory"]})
         compile_flags = _select("sanitizer", {
             "memory": ["-fsanitize-memory-track-origins=2"],
@@ -114,7 +117,7 @@ def clang_toolchains(
     if portable_bmi:
         cxx = cxx + ["-Xclang", "-fmodules-embed-all-files"]
     if host_info().os.is_macos:
-        config = get_root_cell_name() + "//buck/config:"
+        config = "toolchains//config:"
         tools["target_compatible_with"] = [
             config + "linker[system]",
             config + "rtlib[compiler-rt]",
@@ -124,8 +127,7 @@ def clang_toolchains(
         unwindlib = "libunwind"
         link = common + runtime + link_flags
     else:
-        unwind_dir = read_root_config("rules_cppm", "libunwind_dir", "")
-        config = get_root_cell_name() + "//buck/config:"
+        config = "toolchains//config:"
         required = [
             config + "stdlib[libc++]",
             config + "linker[lld]",

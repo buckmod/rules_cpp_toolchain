@@ -1,23 +1,20 @@
-"""One compiler family for the workspace constraints, presets and toolchains."""
+"""One compiler family for the workspace constraints and toolchains."""
 
-load(":clang.bzl", clang_constraints = "CONSTRAINTS", clang_aliases = "backend_aliases")
-load(":gcc.bzl", gcc_constraints = "CONSTRAINTS", gcc_aliases = "backend_aliases")
+load(":clang.bzl", clang_constraints = "CONSTRAINTS")
+load(":gcc.bzl", gcc_constraints = "CONSTRAINTS")
 
-COMPILER = read_root_config("rules_cppm", "compiler", "clang")
+def constraints(compiler):
+    if compiler == "clang":
+        backend = clang_constraints
+    elif compiler == "gcc":
+        backend = gcc_constraints
+    else:
+        fail("Expected clang or gcc, got " + compiler)
 
-def _family(clang, gcc):
-    if COMPILER == "clang":
-        return clang
-    if COMPILER == "gcc":
-        return gcc
-    fail("Expected [rules_cppm] compiler = clang or gcc, got " + COMPILER)
-
-_BACKEND = _family(clang_constraints, gcc_constraints)
-CONSTRAINTS = _BACKEND | {
-    "compilation_mode": ["debug", "opt", "fastbuild"],
-    "sanitizer": ["none", "address", "thread", "undefined", "leak"] + (["memory"] if "runtime" in _BACKEND else []),
-    "exceptions": ["on", "off"],
-    "rtti": ["on", "off"],
-    "coverage": ["off", "on"],
-}
-backend_aliases = _family(clang_aliases, gcc_aliases)
+    return backend | {
+        "compilation_mode": ["debug", "opt", "fastbuild"],
+        "sanitizer": ["none", "address", "thread", "undefined", "leak"] + (["memory"] if "runtime" in backend else []),
+        "exceptions": ["on", "off"],
+        "rtti": ["on", "off"],
+        "coverage": ["off", "on"],
+    }

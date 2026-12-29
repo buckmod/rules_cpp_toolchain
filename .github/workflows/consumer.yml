@@ -28,12 +28,6 @@ jobs:
           ref: ${{ vars.STARTER_TEST_REF || 'main' }}
           path: buck2-cpp-starter
           persist-credentials: false
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          repository: buckmod/rules_cppm
-          ref: 99a9030ab06b0ecfdd9a5570ea40f8f23b3efee3
-          path: rules_cppm
-          persist-credentials: false
       - name: Install DotSlash
         run: |
           curl --fail --location --retry 3 --silent --show-error https://github.com/facebook/dotslash/releases/download/v0.5.9/dotslash-linux-musl.x86_64.tar.gz -o /tmp/dotslash.tar.gz

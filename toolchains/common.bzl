@@ -1,16 +1,16 @@
 """Prelude support tools shared by the Clang and GCC toolchains."""
 
-load("@prelude//cxx:cxx_toolchain_types.bzl", "BinaryUtilitiesInfo", "CCompilerInfo", "CxxCompilerInfo", "CxxPlatformInfo", "CxxToolchainInfo", "LinkerInfo", "RuntimeDependencyHandling")
+load("@prelude//cxx:cxx_toolchain_types.bzl", "BinaryUtilitiesInfo", "CCompilerInfo", "CxxCompilerInfo", "CxxObjectFormat", "CxxPlatformInfo", "CxxToolchainInfo", "LinkerInfo", "RuntimeDependencyHandling")
 load("@prelude//cxx:debug.bzl", "SplitDebugMode")
 load("@prelude//tests:test_toolchain.bzl", "noop_test_toolchain")
 load("@prelude//toolchains:genrule.bzl", "system_genrule_toolchain")
 load("@prelude//toolchains:python.bzl", "system_python_bootstrap_toolchain")
 load("@prelude//toolchains:remote_test_execution.bzl", "remote_test_execution_toolchain")
-load("@rules_cppm//:toolchain.bzl", "toolchain_root")
-load("//config:backend.bzl", "CONSTRAINTS")
+load("@prelude//cxx/modules:toolchain.bzl", "toolchain_root")
+load("//config:backend.bzl", "constraints")
 
 def config_value(axis, settings, default = []):
-    config = get_root_cell_name() + "//buck/config:"
+    config = "toolchains//config:"
     values = {config + "{}[{}]".format(axis, key): value for key, value in settings.items()}
     values["DEFAULT"] = default
     return select(values)
@@ -57,6 +57,8 @@ def _configured_cxx(ctx):
             base,
             runtime_dependency_handling = RuntimeDependencyHandling(ctx.attrs.runtime_dependency_handling),
         ))
+    if ctx.attrs.lto and base.cxx_compiler_info.compiler_type == "clang":
+        base = CxxToolchainInfo(**_fields(base, object_format = CxxObjectFormat("bitcode")))
     if ctx.attrs.split:
         if ctx.attrs.lto or base.cxx_compiler_info.supports_content_based_paths:
             fail("split_dwarf requires no_lto and fixed object paths")
@@ -98,7 +100,7 @@ def configured_toolchain(allow_cache_upload = None, prefix = None, distribution 
         # Buck2 omits implicit constraint defaults from configuration_info().
         settings = {
             axis: config_value(axis, {value: value for value in values}, values[0])
-            for axis, values in CONSTRAINTS.items()
+            for axis, values in constraints("gcc" if gcc else "clang").items()
         },
         runtime_info = runtime_info,
         runtime_dependency_handling = runtime_dependency_handling,

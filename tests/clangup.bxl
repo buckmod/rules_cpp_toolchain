@@ -1,24 +1,9 @@
-"""Check the root SDK adapter against the bundled resolver."""
+"""Exercise profile validation and fallback with local SDK metadata."""
 
-load("@buckmod//:defs.bzl", "module", "toolchain")
-load("@buckmod//internal:resolve.bzl", "resolve")
-load("@buckmod//internal:lock.bzl", "render", "sections")
-load("//:clangup.bzl", "clangup", "sdk")
-
-def _lock(m, nodes):
-    return render(sections(m, nodes))
-
-def _entry(**kwargs):
-    return {"git": "https://example.org/library.git", "commit": "a" * 40} | kwargs
-
+load("//:clangup.bzl", "clangup")
 def _assert_eq(got, want):
     if got != want:
         fail("Expected {}, got {}".format(repr(want), repr(got)))
-
-def _reject(spec, index, reason):
-    result = resolve(spec, index)
-    if type(result) != "string" or reason not in result:
-        fail("Expected an error containing {}, got {}".format(reason, result))
 
 def _pin(role, **kwargs):
     return {"sdk": dict(role = role, **kwargs), "url": "https://example.org/artifact.tar.zst", "sha256": "1" * 64}
@@ -39,66 +24,32 @@ def _sdks():
         **llvm
     )
     index = {
-        "rules_cpp_toolchain@0.1.0": _entry(toolchain = "cxx"),
         "clang@23.1.8-1": {"artifacts": {host: _pin("compiler", driver = "clang")}},
         "libcxx@23.1.8-2": {"artifacts": {host: runtime, "source": _pin("runtime_source", **llvm)}},
         "el7@1.0.0-1": {"artifacts": {host: _pin("sysroot", abi = abi)}},
         "el8@1.0.0-1": {"artifacts": {host: _pin("sysroot", abi = newer), arm: _pin("sysroot", abi = newer)}},
     }
     targets = {
-        "native": sdk(host, "el7@1.0.0-1"),
-        "shared": sdk(host, "el8@1.0.0-1", linkage = "shared"),
-        "local": sdk(host, "el7@1.0.0-1", source = True),
-        "arm": sdk(arm, "el8@1.0.0-1"),
+        "native": struct(triple = host, sysroot = "el7@1.0.0-1"),
+        "shared": struct(triple = host, sysroot = "el8@1.0.0-1", linkage = "shared"),
+        "local": struct(triple = host, sysroot = "el7@1.0.0-1", source = True),
+        "arm": struct(triple = arm, sysroot = "el8@1.0.0-1"),
     }
-    args = dict(host = host, rules = "0.1.0", compiler = "clang@23.1.8-1", runtime = "libcxx@23.1.8-2")
-    driver = dict(host = host, rules = "0.1.0", compiler = args["compiler"])
-    native = module("app", toolchains = [clangup(**driver)])
-    native_graph = resolve(native, index)
-    _assert_eq(native_graph.used.keys(), ["clang@23.1.8-1", "rules_cpp_toolchain@0.1.0"])
-    _assert_eq(_lock(native, native_graph), _lock(native, resolve(native, native_graph.used)))
-    row = sections(native, native_graph)["buckmod_toolchain_cxx"]
-    _assert_eq(json.decode(row["artifacts"]).keys(), ["compiler"])
-    _assert_eq(json.decode(row["options"]), {"distribution": ":cxx_compiler"})
-    _assert_eq(json.decode(row["profiles"]), [])
-    _reject(module("app", toolchains = [clangup(targets = targets, **driver)]), index, "require a runtime")
-    m = module("app", toolchains = [clangup(targets = targets, **args)])
-    graph = resolve(m, index)
-    _assert_eq(sorted(graph.used), sorted(index))
-    config = sections(m, graph)
-    direct = module("app", toolchains = [clangup(targets = targets, releases = index, **args)])
-    separate = sections(direct, resolve(direct, {"rules_cpp_toolchain@0.1.0": index["rules_cpp_toolchain@0.1.0"]}))
-    _assert_eq(config["buckmod_toolchain_cxx"], separate["buckmod_toolchain_cxx"])
-    extra = module("app", toolchains = [clangup(targets = targets, releases = index | {"unused@1": {}}, **args)])
-    _assert_eq(separate, sections(extra, resolve(extra, index)))
-    missing_arm = resolve(m, index).used
-    _assert_eq(arm in missing_arm[args["runtime"]]["artifacts"], False)
-    _assert_eq(config, sections(m, resolve(m, missing_arm)))
-    _reject(module("app", toolchains = [clangup(releases = {}, **args)]), index, "Missing SDK release")
-    _assert_eq(config["cells"].keys(), ["rules_cpp_toolchain"])
-    row = config["buckmod_toolchain_cxx"]
-    pins = json.decode(row["artifacts"])
-    profiles = dict(json.decode(row["profiles"]))
-    _assert_eq(len(pins), 6)
-    _assert_eq(pins["source"]["package"], args["runtime"])
-    _assert_eq(profiles.keys(), targets.keys())
-    _assert_eq(profiles["native"]["runtime"] != None, True)
-    _assert_eq(profiles["native"]["runtime"], profiles["shared"]["runtime"])
-    _assert_eq(profiles["local"]["runtime"], None)
-    _assert_eq(profiles["arm"]["runtime"], None)
-    _reject(module("app", deps = {"clang": "23.1.8-1"}), index, "artifact release")
-    _reject(m, index | {"rules_cpp_toolchain@0.1.0": _entry(toolchain = "rust")}, "cxx toolchain")
-    _reject(m, index | {"el7@1.0.0-1": {}}, "Missing SDK release")
-    _reject(m, index | {args["runtime"]: {"artifacts": {}}}, "matching runtime sources")
-    index[args["compiler"]]["artifacts"][host]["sha256"] = "bad"
-    _reject(m, index, "SHA-256")
-    index[args["compiler"]]["artifacts"][host]["sha256"] = "2" * 64
-    index["el7@1.0.0-1"]["artifacts"][host]["sdk"]["abi"] = abi | {"linux_uapi": "5.15"}
-    changed = sections(m, resolve(m, index))["buckmod_toolchain_cxx"]
-    _assert_eq(dict(json.decode(changed["profiles"]))["native"]["runtime"], None)
+    args = dict(pins = index, host = host, compiler = "clang@23.1.8-1")
+    _assert_eq(clangup(**args).targets, {})
+    result = clangup(runtime = "libcxx@23.1.8-2", targets = targets, **args)
+    _assert_eq(len(result.archives), 6)
+    _assert_eq(result.targets["native"].runtime, result.targets["shared"].runtime)
+    _assert_eq(result.targets["shared"].abi, newer)
+    _assert_eq(result.targets["arm"].runtime, None)
+    _assert_eq(result.targets["local"].runtime, None)
+    _assert_eq(result.targets["shared"].linkage, "shared")
+    runtime["sdk"]["compatible_sysroots"] = {}
+    changed = clangup(runtime = "libcxx@23.1.8-2", targets = targets, **args)
+    _assert_eq(changed.targets["shared"].runtime, None)
 
 def _test(ctx):
     _sdks()
-    ctx.output.print("Clangup selection tests passed")
+    ctx.output.print("SDK selection passed")
 
 test = bxl_main(impl = _test, cli_args = {})

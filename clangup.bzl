@@ -1,20 +1,28 @@
 """Select a host Clang and Linux target SDKs from pinned release records."""
 
-load("@buckmod//:defs.bzl", "toolchain")
+def clangup(*, pins, compiler, host, runtime = None, targets = {}):
+    """Bind project pins to target profiles before Buck2 configures the graph."""
+    def release(package):
+        if package not in pins:
+            fail("Missing SDK pin " + package)
+        return pins[package]["artifacts"]
 
-def sdk(triple, sysroot, *, linkage = "static", cpu = "", source = False):
-    """Select one target ABI. The first profile is the workspace default."""
-    return struct(triple = triple, sysroot = sysroot, linkage = linkage, cpu = cpu, source = source)
+    selected = _select(release, compiler, host, runtime, targets)
+    if type(selected) == "string":
+        fail(selected)
+    archives = {k: release(package)[triple] for k, (package, triple) in selected.artifacts.items()}
+    return struct(host = host, targets = selected.profiles, archives = archives, options = selected.options)
 
-def clangup(*, rules, compiler, host, module_name = "rules_cpp_toolchain", runtime = None, targets = {}, releases = None):
-    """Pin the C++ rule module independently of the LLVM release."""
-    return toolchain(
-        module_name,
-        rules,
-        implementation = _select,
-        releases = releases,
-        inputs = struct(compiler = compiler, host = host, runtime = runtime, targets = targets),
-    )
+def declare_sdk(selection):
+    """Declare downloads in toolchains// so execution dependencies share archives."""
+    if not selection:
+        return {}
+    host = ("aarch64" if host_info().arch.is_aarch64 else "x86_64") + "-unknown-linux-gnu"
+    if not host_info().os.is_linux or selection.host != host:
+        fail("The pinned compiler requires a matching Linux host")
+    for name, pin in selection.archives.items():
+        native.http_archive(name = "cxx_" + name, urls = [pin["url"]], sha256 = pin["sha256"])
+    return selection.options
 
 def _contract(release, package, target):
     record = release(package).get(target)
@@ -40,38 +48,41 @@ def _compatible(runtime, profile, abi):
         required.get("abi") == abi
     )
 
-def _select(ctx):
-    if ctx.role != "cxx":
-        return "Expected the cxx toolchain role"
-    args = ctx.inputs
-    release = ctx.release
-    compiler = _contract(release, args.compiler, args.host)
-    if compiler.get("role") != "compiler" or compiler.get("driver") != "clang" or not args.host.endswith("-linux-gnu"):
-        return "Expected a Linux Clang compiler for {}#{}".format(args.compiler, args.host)
-    version = _version(args.compiler)
+def _select(release, driver, host, runtime_id, targets):
+    compiler = _contract(release, driver, host)
+    if compiler.get("role") != "compiler" or compiler.get("driver") != "clang" or not host.endswith("-linux-gnu"):
+        return "Expected a Linux Clang compiler for {}#{}".format(driver, host)
+    version = _version(driver)
     if not version:
         return "Expected a versioned Clang release"
-    if args.runtime == None:
-        if args.targets != {}:
+    if runtime_id == None:
+        if targets != {}:
             return "SDK profiles require a runtime release"
         return struct(
-            artifacts = {"compiler": (args.compiler, args.host)},
+            artifacts = {"compiler": (driver, host)},
             profiles = {},
             options = {"distribution": ":cxx_compiler"},
         )
-    source = _contract(release, args.runtime, "source")
+    source = _contract(release, runtime_id, "source")
     if (
-        _version(args.runtime) != version or
+        _version(runtime_id) != version or
         source.get("role") != "runtime_source" or
         source.get("compiler") != "clang" or
         source.get("compiler_version") != version
     ):
-        return "Expected matching runtime sources for " + args.compiler
-    if type(args.targets) != "dict" or not args.targets:
+        return "Expected matching runtime sources for " + driver
+    if type(targets) != "dict" or not targets:
         return "Expected at least one target SDK"
-    artifacts = {"compiler": (args.compiler, args.host), "source": (args.runtime, "source")}
+    artifacts = {"compiler": (driver, host), "source": (runtime_id, "source")}
     profiles = {}
-    for name, spec in args.targets.items():
+    for name, spec in targets.items():
+        spec = struct(
+            triple = spec.triple,
+            sysroot = spec.sysroot,
+            linkage = getattr(spec, "linkage", "static"),
+            source = getattr(spec, "source", False),
+            cpu = getattr(spec, "cpu", ""),
+        )
         triple = spec.triple
         if spec.linkage not in ["static", "shared"] or not (triple.endswith("-linux-gnu") or triple.endswith("-linux-musl")):
             return "Unsupported target or linkage for " + name
@@ -83,14 +94,14 @@ def _select(ctx):
         if root.get("role") != "sysroot" or type(abi) != "dict" or abi.get("libc") != libc or not abi.get("libc_version"):
             return "Expected a matching sysroot for {}#{}".format(spec.sysroot, triple)
         sysroot = _input(artifacts, "sysroot", spec.sysroot, triple)
-        runtime = _contract(release, args.runtime, triple)
+        runtime = _contract(release, runtime_id, triple)
         binary = None
         if not spec.source and runtime:
             if runtime.get("role") != "runtime" or runtime.get("compiler") != "clang" or runtime.get("compiler_version") != version:
                 return "Incompatible runtime metadata for " + triple
             if _compatible(runtime, spec, abi):
-                binary = _input(artifacts, "runtime", args.runtime, triple)
-        profiles[name] = dict(triple = triple, sysroot = sysroot, runtime = binary, linkage = spec.linkage, cpu = spec.cpu)
+                binary = _input(artifacts, "runtime", runtime_id, triple)
+        profiles[name] = struct(abi = abi, triple = triple, sysroot = sysroot, runtime = binary, linkage = spec.linkage, cpu = spec.cpu)
     return struct(
         artifacts = artifacts,
         profiles = profiles,

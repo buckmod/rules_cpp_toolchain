@@ -19,7 +19,6 @@ root = .
 prelude = prelude
 toolchains = buck/toolchains
 none = none
-rules_cppm = local/rules_cppm
 rules_cpp_toolchain = local/rules_cpp_toolchain
 
 [external_cells]
@@ -29,10 +28,9 @@ prelude = bundled
 strict_cell_mappings = true
 
 [cell_mappings]
-root = prelude,rules_cppm,cxx_rules=rules_cpp_toolchain,toolchains
-toolchains = prelude,root,cxx_rules=rules_cpp_toolchain
-rules_cpp_toolchain = prelude,rules_cppm,toolchains
-rules_cppm = prelude,toolchains
+root = prelude,cxx_rules=rules_cpp_toolchain,toolchains
+toolchains = prelude,root
+rules_cpp_toolchain = prelude,toolchains
 prelude = toolchains,config=prelude,ovr_config=prelude,fbcode=none,fbcode_macros=none,fbsource=none,buck=none
 """
 
@@ -57,7 +55,7 @@ class Runtime(unittest.TestCase):
                 "*.jinja",
             ),
         )
-        for name in ("rules_cppm", "rules_cpp_toolchain"):
+        for name in ("rules_cpp_toolchain",):
             shutil.copytree(
                 SOURCES / name,
                 self.work / "local" / name,
@@ -77,7 +75,7 @@ class Runtime(unittest.TestCase):
         self.prefix = os.environ.get("LLVM_PREFIX", "/usr")
         self.write(
             ".buckconfig.local",
-            f"""[rules_cppm]
+            f"""[cxx]
 llvm_prefix = {self.prefix}""",
         )
         self.addCleanup(
@@ -122,7 +120,7 @@ llvm_prefix = {self.prefix}""",
         self.write(
             "buck/platforms/BUCK",
             """
-            load("@toolchains//:workspace.bzl", "remote_platform")
+            load("//buck:rules.bzl", "remote_platform")
             remote_platform(name="cache", properties={}, execute_remotely=False)
             remote_platform(name="worker", properties={})
         """,
@@ -186,9 +184,33 @@ llvm_prefix = {self.prefix}""",
 
         return list(expand(entry["arguments"]))
 
-    def test_sdk_projection(self):
+    def profiles(self, declarations):
         self.write(
-            "buck/toolchains/targets.bzl",
+            "buck/sdk.bzl",
+            textwrap.dedent(declarations) + "\nSDK = dict(targets=TARGETS)\n",
+        )
+        self.write(
+            "buck/rules.bzl",
+            """
+            load("@cxx_rules//config:defs.bzl", _constraints = "cpp_constraints")
+            load("@cxx_rules//toolchains:defs.bzl", _toolchains = "cpp_toolchains")
+            load(":sdk.bzl", "TARGETS")
+
+            def cpp_constraints():
+                _constraints(compiler = "clang", targets = TARGETS)
+
+            def cpp_toolchains(**kwargs):
+                _toolchains(
+                    compiler = "clang",
+                    targets = TARGETS,
+                    host_sdk = read_root_config("cxx", "host_sdk"),
+                    **kwargs
+                )
+            """,
+        )
+
+    def test_sdk_projection(self):
+        self.profiles(
             """
             TARGETS = {
                 "arm": struct(triple="aarch64-unknown-linux-gnu", sysroot=":el8", runtime=":arm_runtime", cpu="armv8-a"),
@@ -200,10 +222,10 @@ llvm_prefix = {self.prefix}""",
         )
         archives = ("clang", "source", "arm_runtime", "el8", "host_runtime", "el7")
         self.write(
-            "buck/toolchains/BUCK",
+            "buck/toolchains/TOOLCHAINS",
             "\n".join(
                 [
-                    'load("@toolchains//:workspace.bzl", "cpp_toolchains")',
+                    'load("@root//buck:rules.bzl", "cpp_toolchains")',
                     *(
                         f'http_archive(name="{name}", urls=["https://invalid.example/{name}.tar.zst"], sha256="{i}" * 64)'
                         for i, name in enumerate(archives, 1)
@@ -222,7 +244,7 @@ llvm_prefix = {self.prefix}""",
         self.replace(
             ".buckconfig",
             "target_platform_detector_spec = ",
-            "target_platform_detector_spec = target:vendor_lib//...->//buck/config:default ",
+            "target_platform_detector_spec = target:vendor_lib//...->toolchains//config:default ",
         )
         self.write(
             "platform/BUCK",
@@ -238,7 +260,7 @@ llvm_prefix = {self.prefix}""",
             ((), "arm"),
             (("-m", "host"), "x86"),
             (("-m", "arm"), "arm"),
-            (("--target-platforms", "root//buck/config:sdk-native"), "x86"),
+            (("--target-platforms", "toolchains//config:sdk-native"), "x86"),
         ):
             for label in ("//platform:cpu", "vendor_lib//:cpu"):
                 self.assertEqual(self.output(label, *flags).read_text().strip(), cpu)
@@ -267,19 +289,19 @@ llvm_prefix = {self.prefix}""",
         constraints = json.loads(
             self.buck2(
                 "targets",
-                "//buck/config:",
+                "toolchains//config:",
                 "--json",
                 "--output-attribute",
                 "buck.type|name|default",
             )
         )
         defaults = [
-            "root//buck/config:{}[{}]".format(x["name"], x["default"])
+            "toolchains//config:{}[{}]".format(x["name"], x["default"])
             for x in constraints
             if x["buck.type"].endswith(":constraint")
             and x["name"] not in ("sdk", "runtime", "sanitizer")
         ]
-        self.assertIn("root//buck/config:stdlib[libc++]", defaults)
+        self.assertIn("toolchains//config:stdlib[libc++]", defaults)
         for mode, count in (("msan", 4), ("build_runtime", 3)):
             base = graph(mode)
             self.assertEqual(len(base[1]), count)
@@ -339,7 +361,90 @@ llvm_prefix = {self.prefix}""",
         )
 
     @unittest.skipUnless(platform.system() == "Linux", "Linux SDK profiles")
-    def test_registered_sdk(self):
+    def test_pinned_sdk(self):
+        triple = platform.machine() + "-unknown-linux-gnu"
+        abi = {"libc": "glibc", "libc_version": "2.17"}
+        llvm = {"compiler": "clang", "compiler_version": "23.1.8"}
+
+        def pin(kind, **meta):
+            return dict(
+                url=f"https://invalid.example/{kind}.tar.zst",
+                sha256="1" * 64,
+                sdk=dict(role=kind, **meta),
+            )
+
+        pins = {
+            "clang@23.1.8-1": {triple: pin("compiler", driver="clang")},
+            "libcxx@23.1.8-1": {
+                "source": pin("runtime_source", **llvm),
+                triple: pin(
+                    "runtime",
+                    sysroot="el7",
+                    sysroot_version="1.0.0",
+                    linkages=["static"],
+                    abi=abi,
+                    **llvm,
+                ),
+            },
+            "el7@1.0.0-1": {triple: pin("sysroot", abi=abi)},
+        }
+        self.write(
+            "buck/pins.json", json.dumps({k: {"artifacts": v} for k, v in pins.items()})
+        )
+        self.write(
+            "buck/sdk.bzl",
+            f"""
+            SDK = dict(
+                host = "{triple}",
+                compiler = "clang@23.1.8-1",
+                runtime = "libcxx@23.1.8-1",
+                targets = {{
+                    "native": struct(triple="{triple}", sysroot="el7@1.0.0-1"),
+                    "custom": struct(triple="{triple}", sysroot="el7@1.0.0-1", source=True),
+                }},
+            )
+            """,
+        )
+        self.write("probe/BUCK", 'cxx_library(name="lib",srcs=["probe.cc"])')
+        self.write("probe/probe.cc", "int probe;")
+
+        def categories(*modes):
+            output = json.loads(
+                self.buck2(
+                    "aquery",
+                    'deps("//probe:lib")',
+                    "--json",
+                    "--output-attribute",
+                    "category",
+                    *(flag for mode in modes for flag in ("-m", mode)),
+                )
+            )
+            return [v.get("category") for v in output.values()]
+
+        self.assertEqual(categories("host").count("llvm_runtime"), 0)
+        self.assertEqual(categories("source_only").count("llvm_runtime"), 1)
+        self.assertEqual(categories("source_only", "msan").count("llvm_runtime"), 2)
+        self.buck2(
+            "build",
+            "//app:app",
+            "-m",
+            "native",
+            "-m",
+            "msan",
+            error="requires runtime_sources",
+        )
+        self.buck2(
+            "build",
+            "//app:app",
+            "-m",
+            "arm",
+            "-m",
+            "prelude//cpu/constraints:cpu[x86_64]",
+            error="incompatible",
+        )
+
+    @unittest.skipUnless(platform.system() == "Linux", "Linux SDK profiles")
+    def test_pinned_sdk(self):
         triple = platform.machine() + "-unknown-linux-gnu"
         sdk = {"triple": triple, "sysroot": ":cxx_root", "linkage": "static", "cpu": ""}
         profiles = [
@@ -356,15 +461,17 @@ llvm_prefix = {self.prefix}""",
             for i, key in enumerate(["compiler", "binary", "source", "root"], 1)
         }
         self.write(
-            ".buckconfig.d/modules.lock",
+            "buck/sdk.bzl",
             f"""
-            [buckmod_toolchain_cxx]
-            module = rules_cpp_toolchain
-            artifacts = {json.dumps(pins)}
-            options = {json.dumps(options)}
-            profiles = {json.dumps(profiles)}
+            SDK = dict(
+                host = "{triple}",
+                archives = {pins!r},
+                options = {options!r},
+                targets = {{k: struct(**v) for k, v in {profiles!r}}},
+            )
             """,
         )
+        self.replace("buck/rules.bzl", "clangup(pins = pins, **SDK)", "struct(**SDK)")
         self.write("probe/BUCK", 'cxx_library(name="lib", srcs=["probe.cc"])')
         self.write("probe/probe.cc", "int probe;")
         for modes, count in [
@@ -390,11 +497,11 @@ llvm_prefix = {self.prefix}""",
                 modes,
             )
         self.replace(
-            "buck/toolchains/BUCK", "cpp_toolchains()", 'cpp_toolchains(prefix="/usr")'
+            "buck/toolchains/TOOLCHAINS",
+            "cpp_toolchains()",
+            'cpp_toolchains(prefix="/usr")',
         )
-        self.buck2("targets", "toolchains//:", error="already registered")
-        self.write("buck/toolchains/targets.bzl", 'TARGETS = {"local": None}')
-        self.buck2("targets", "toolchains//:", error="either registered SDK profiles")
+        self.buck2("targets", "toolchains//:", error="Choose the SDK")
 
     @unittest.skipUnless(platform.system() == "Linux", "Linux runtime builds")
     def test_runtime_requires_inputs(self):
@@ -408,7 +515,7 @@ llvm_prefix = {self.prefix}""",
             )
 
         self.replace(
-            "buck/toolchains/BUCK",
+            "buck/toolchains/TOOLCHAINS",
             "cpp_toolchains()",
             'cpp_toolchains(runtime_environment="ci-image")',
         )
@@ -427,7 +534,7 @@ llvm_prefix = {self.prefix}""",
         with (self.work / ".buckconfig.local").open("a") as settings:
             settings.write(f"\n[sdk]\nsources = {src}\n")
         self.replace(
-            "buck/toolchains/BUCK",
+            "buck/toolchains/TOOLCHAINS",
             "cpp_toolchains()",
             f'''cpp_toolchains(
                 target_triple = "{triple}",
@@ -445,7 +552,7 @@ llvm_prefix = {self.prefix}""",
         self.write(
             "probe/BUCK",
             """
-            load("@rules_cppm//:defs.bzl", "cxx_module_binary")
+            load("@prelude//cxx/modules:defs.bzl", "cxx_module_binary")
             cxx_module_binary(name="app", srcs=["main.cc"])
             cxx_binary(name="shadow", srcs=["shadow.cc"])
             """,
@@ -506,8 +613,8 @@ llvm_prefix = {self.prefix}""",
         self.assertNotIn("-gline-tables-only", args)
         self.assertNotIn("-fPIE", args)
         self.write(
-            "buck/toolchains/BUCK",
-            f'''load("@toolchains//:workspace.bzl", "cpp_toolchains")
+            "buck/toolchains/TOOLCHAINS",
+            f'''load("@root//buck:rules.bzl", "cpp_toolchains")
 cpp_toolchains(runtime_prefix="{seed}", runtime_linkage="shared")
 ''',
         )
@@ -524,7 +631,7 @@ cpp_toolchains(runtime_prefix="{seed}", runtime_linkage="shared")
         clang = Path(self.prefix) / "bin/clang"
         base = []
         for name in ("std", "std.compat"):
-            pcm = self.output("rules_cppm//:" + name, *flags)
+            pcm = self.output("prelude//cxx/modules:" + name, *flags)
             paths.add(pcm)
             info = subprocess.check_output(
                 [clang, "-module-file-info", *base, pcm], cwd=self.work, text=True
@@ -543,9 +650,9 @@ cpp_toolchains(runtime_prefix="{seed}", runtime_linkage="shared")
 
     def test_execution(self):
         self.write(
-            "buck/toolchains/BUCK",
+            "buck/toolchains/TOOLCHAINS",
             """
-            load("@toolchains//:workspace.bzl", "cpp_toolchains")
+            load("@root//buck:rules.bzl", "cpp_toolchains")
             http_archive(name="el", urls=["https://invalid.example/el.tar.zst"], sha256="a"*64)
             http_archive(name="lib", urls=["https://invalid.example/lib.tar.zst"], sha256="b"*64)
             cpp_toolchains()
@@ -570,8 +677,7 @@ cpp_toolchains(runtime_prefix="{seed}", runtime_linkage="shared")
             entries = {
                 name: ("aarch64" if name == "arm" else "x86_64") for name in names
             }
-            self.write(
-                "buck/toolchains/targets.bzl",
+            self.profiles(
                 "TARGETS = {"
                 + ",".join(
                     f'"{name}":struct(triple="{arch}-unknown-linux-gnu", sysroot=":el", runtime=":lib")'
@@ -600,7 +706,7 @@ cpp_toolchains(runtime_prefix="{seed}", runtime_linkage="shared")
         for names, flags in [
             (("arm", "one"), ()),
             (("one", "arm"), ()),
-            (("arm", "one", "two"), ("-c", "rules_cppm.host_sdk=one")),
+            (("arm", "one", "two"), ("-c", "cxx.host_sdk=one")),
         ]:
             profiles(*names)
             profiles_used = [
@@ -613,8 +719,7 @@ cpp_toolchains(runtime_prefix="{seed}", runtime_linkage="shared")
         os.getenv("SDK_ARM_SYSROOT"), "needs paired x86-64 and ARM64 SDK archives"
     )
     def test_cross_generator(self):
-        self.write(
-            "buck/toolchains/targets.bzl",
+        self.profiles(
             """
         TARGETS = {
             "cross": struct(triple="aarch64-unknown-linux-gnu",sysroot=":arm_root",runtime=":arm_lib"),
@@ -631,9 +736,9 @@ cpp_toolchains(runtime_prefix="{seed}", runtime_linkage="shared")
         ]:
             shutil.copyfile(os.environ[var], tools / (name + ".tar.zst"))
         self.write(
-            "buck/toolchains/BUCK",
+            "buck/toolchains/TOOLCHAINS",
             """
-        load("@toolchains//:workspace.bzl", "cpp_toolchains")
+        load("@root//buck:rules.bzl", "cpp_toolchains")
         [genrule(name=n,srcs=[n+".tar.zst"],out=n,
                  cmd='mkdir -p "$OUT" && tar -xf "$SRCS" -C "$OUT"')
          for n in ["host_root","host_lib","arm_root","arm_lib"]]

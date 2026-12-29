@@ -2,7 +2,7 @@
 
 load("@prelude//toolchains:cxx.bzl", "system_cxx_toolchain")
 load(":common.bzl", "configured_toolchain", "project_flags", _select = "config_value")
-load("@rules_cppm//:toolchain.bzl", "module_toolchain")
+load("@prelude//cxx/modules:toolchain.bzl", "module_toolchain")
 
 def gcc_toolchains(
         allow_cache_upload = None,
@@ -21,14 +21,14 @@ def gcc_toolchains(
         sanitizer_flags = None):
     """Use one GCC installation and configuration across the target graph."""
     if prefix == None:
-        prefix = read_root_config("rules_cppm", "gcc_prefix", "/usr")
+        prefix = "/usr"
     if not prefix.startswith("/"):
         fail("Expected an absolute GCC prefix")
     flags = project_flags(standard, sanitizer_flags)
     tools = prefix + "/bin/"
     common = flags.driver + _select("lto", {"full": ["-flto"]}) + _select("coverage", {"on": ["--coverage"]})
     compile = common + flags.compile
-    config = get_root_cell_name() + "//buck/config:"
+    config = "toolchains//config:"
     system_cxx_toolchain(
         name = "cxx_base",
         target_compatible_with = [

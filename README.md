@@ -1,80 +1,77 @@
 # rules_cpp_toolchain
 
-The [rules cell](.) registers C++ toolchains for the Buck2 Prelude
-and `rules_cppm`. The workspace chooses the compiler, SDK and defaults
-once. Libraries use the workspace's `toolchains` cell when built as
-dependencies.
+The root workspace selects compiler flags, SDKs and execution policy for
+Prelude C++ targets, including named modules. The rules in this repository
+construct the toolchains. The project creates them in `toolchains//:`.
 
-## Register the toolchain
+## Configure a workspace
 
-The [C++ starter](https://github.com/buckmod/buck2-cpp-starter/tree/main)
-registers this package once in the root `MODULE.bzl`. Its `toolchains`
-list contains `toolchain("buckmod/rules_cpp_toolchain", git(...))`. Buckmod
-binds the selected implementation to `@cxx_rules` for the root and the
-`toolchains` cell. For a published version, [import its exact records](https://github.com/buckmod/buckmod/blob/main/docs/workspaces.md#select-a-registry)
-and commit the resulting lock. See [workspace toolchains](https://github.com/buckmod/buckmod/blob/main/docs/toolchains.md)
-for both dependency sources and SDK inputs. When a project supplies a
-custom toolchain callback, run `./buck2 mod check` after editing it. Buckmod
-recomputes the selected artifacts, options and profiles from the callback.
+The [C++ starter](https://github.com/buckmod/buck2-cpp-starter) pins this
+package as `cxx_rules` in the root manifest's `dev_deps`. Buckmod chooses
+the revision. The root project registers one set of C++ toolchains for all
+its dependencies. A library can use a different setup for its own development.
 
-Libraries declare `rules_cppm` in `deps` and request
-`platform = ["prelude", "toolchains"]`. Their own toolchain registrations
-apply only during standalone development. For example, the starter exposes
-`toolchains//:asan` so a library can select its sanitizer backend while
-the root owns the constraint.
-
-| Workspace file | Responsibility |
+| Starter file | Responsibility |
 | --- | --- |
-| `PACKAGE` | Choose default modifiers with `cpp_config`. |
-| `buck/config/BUCK` | Declare the shared configuration constraints. |
-| `buck/toolchains/BUCK` | Call `cpp_toolchains()` at `toolchains//:`. |
-| `buck/toolchains/config.bzl` and `workspace.bzl` | Expose the workspace configuration to dependencies and guard root registrations. |
-| `buck/toolchains/targets.bzl` | Define local Linux SDK profiles or leave `TARGETS = {}` for the registered profiles. |
+| `PACKAGE` and `buck/config.bzl` | Register the root's modifier aliases and defaults using Prelude. |
+| `buck/sdk.bzl` | Describe the compiler and profiles as plain data. |
+| `buck/rules.bzl` | Read project options, bind SDK inputs and call the registration macros. |
+| `buck/toolchains/config/TOOLCHAINS` | Declare settings and platforms under `toolchains//config:`. |
+| `buck/toolchains/TOOLCHAINS` | Register the compiler, module tools and support targets. |
 
-The [compiler selector](config/backend.bzl) reads
-`[rules_cppm] compiler` from the root configuration. It defaults to
-`clang`. Set it to `gcc` in `.buckconfig.local` for an installed GCC.
-The [SDK registration](config/registration.bzl) can also select
-a pinned Linux Clang archive. The root manifest loads the
-[SDK adapter](clangup.bzl) from `//buck:clangup.bzl` before the toolchain
-cell exists. Keep that file in sync with this package when updating it.
-Choose one source for the SDK profiles. The first profile is the default.
+For a custom setup, call `cpp_constraints(compiler = "clang")` in
+`toolchains//config:` and `cpp_toolchains(compiler = "clang", prefix = "/usr")`
+in `toolchains//:`. The entry points live in [config/defs.bzl](config/defs.bzl)
+and [toolchains/defs.bzl](toolchains/defs.bzl). Use the same compiler and target
+profiles for both calls. For a pinned SDK, pass the project profiles to
+`cpp_constraints`, then pass the resolved `selection.targets` and the options
+returned by `declare_sdk(selection)` to `cpp_toolchains`. The toolchain
+constructors take their inputs as arguments. The starter maps `[cxx] compiler`
+to `clang` or `gcc` and supplies the matching prefix and cache policy.
 
-For Git pins, supply [explicit release records](https://github.com/buckmod/buckmod/blob/main/docs/toolchains.md#use-direct-sources)
-and run `./buck2 mod resolve`. A registry can supply the same records
-through `buckmod sync` if its operator has imported the requested SDKs.
-Commit the lock with the manifest and any local release records.
+A consumer can also register its own Prelude toolchains. The consumer needs
+`toolchains//:cxx` and `toolchains//:modules` from the same compiler installation
+and the support tools used by Prelude. Library build files should reference
+only the platform interfaces they actually use.
 
-When building a runtime from source, the build action runs locally by
-default. To share it across workers, supply the compiler distribution,
-sysroot, runtime sources and any prebuilt runtime as Buck2 artifacts.
-Set `runtime_environment` on `cpp_toolchains()` to identify the worker
-image and build tools. Change this value when those inputs change so
-Buck2 uses a new action key.
+## Pin a Linux SDK
 
-## Verify a change
-
-Use the project launcher from the consumer workspace.
+Generate `buck/pins.json` from exact revisions with the
+[pin generator](tools/clangup_index.py). It checks the manifest digests
+and artifact metadata against the selected releases.
 
 ```sh
-./buck2 mod check
-./buck2 mod explain cxx_rules
-./buck2 run //app:app
-./buck2 run //app:app -m release
-./buck2 bxl explain -m release -- --target root//app:app
+python3 ../rules_cpp_toolchain/tools/clangup_index.py \
+  clang@23.1.8-1 libcxx@23.1.8-1 el7@2026.12.1-1 el8@2026.12.1-1 > buck/pins.json
 ```
 
-`mod explain cxx_rules` identifies the selected rule package. The starter's
-`bxl explain` alias queries the configured target through that package.
-It remains available when the root omits `cpp_devtools`.
-To test changes before publication, copy the [rules directory](.)
-into a consumer workspace at `local/compiler`, set
-`overrides = {"buckmod/rules_cpp_toolchain": local("local/compiler")}` in
-the root `module()` and load `local` from `@buckmod//:defs.bzl`.
-Run `./buck2 mod resolve` and `./buck2 mod check`. This reads the
-public dependency record from the checkout's lock. For a published version,
-use `checkout("local/compiler")` in the same override to retain the
-registry's dependency edges. Import `checkout` from `@buckmod//:defs.bzl`.
+Set `buck/sdk.bzl` to select a host compiler and target profiles.
+
+```python
+SDK = dict(
+    compiler = "clang@23.1.8-1",
+    runtime = "libcxx@23.1.8-1",
+    host = "x86_64-unknown-linux-gnu",
+    targets = {
+        "host": struct(triple = "x86_64-unknown-linux-gnu", sysroot = "el7@2026.12.1-1"),
+        "arm": struct(triple = "aarch64-unknown-linux-gnu", sysroot = "el8@2026.12.1-1"),
+    },
+)
+```
+
+Commit both files. The first profile supplies the default target.
+`./buck2 build -m arm //app:app` selects the ARM64 profile.
+The adapter checks compatibility while loading the profile table.
+Prelude downloads selected archives by their pinned SHA-256 on demand.
+Use `linkage = "shared"` for a shared runtime and `source = True` to
+build the runtime from source. An unavailable compatible binary also
+selects the source build. MSan builds an instrumented runtime using the
+matching seed. Keep `SDK = {}` for a system toolchain.
+
+Use `./buck2 mod explain cxx_rules` for the rules revision and
+`./buck2 bxl explain -- --target root//app:app --audit true` for
+the configured runtime and target ABI. SDK edits take effect on the
+next Buck2 invocation and leave the module lock unchanged.
 
 ## Host tools in cross builds
 
@@ -86,8 +83,8 @@ selected regardless of declaration order. If several profiles match,
 select one by name in the root configuration.
 
 ```ini
-[rules_cppm]
-host_sdk = native
+[cxx]
+host_sdk = host
 ```
 
 A workspace with only cross profiles can build targets that need no C++
@@ -97,9 +94,8 @@ The first profile remains the default for target code.
 
 ## SDK tests
 
-On x86-64 Linux, check out `buck2-cpp-starter` and
-`rules_cppm` alongside this repository. The tests use the starter's
-launcher and application with the local toolchain and module rules.
+On x86-64 Linux, check out `buck2-cpp-starter` alongside this repository. The tests use the starter's
+launcher and application with the local toolchain and bundled Prelude.
 The [consumer workflow](.github/workflows/consumer.yml) uses the starter
 from `STARTER_TEST_REF` (default `main`) and lists the system packages. Install DotSlash and
 run `python3 -m unittest discover -s tests -v`. Graph tests inspect
@@ -144,15 +140,3 @@ false. GCC uses its own CMI format. An unset upload preference inherits
 Prelude policy. Explicit arguments to `cpp_toolchains()` take precedence
 over these settings. Individual targets can override uploads.
 The execution platform must permit cache uploads.
-
-## Declare a pinned SDK
-
-The C++ starter includes [clangup.bzl](clangup.bzl) as `buck/clangup.bzl`.
-For a custom workspace copy the file from the pinned toolchain revision.
-Load `clangup` and `sdk` from `//buck:clangup.bzl` in `MODULE.bzl`.
-The adapter translates release records into ordinary toolchain arguments
-before the toolchain cell exists. Commit it with the manifest and update it
-when the SDK declaration changes. Installed host compilers only require
-the generic `toolchain` declaration.
-
-See [SDK examples](https://github.com/buckmod/buckmod/blob/main/docs/toolchains.md).
