@@ -6,8 +6,7 @@
 strict_cell_mappings = true
 
 [buckmod]
-format = 5
-inputs = 2c8815e273a9a8dbfb84d5a4504bd31c3cfb75a9b055fd8b6f918a7d23d1757d
+inputs = 53d00b9ae626f5a3cc6fc3f59533ff7afef1cb7012388688ae99de1a5d08b153
 toolchains = -
 modules = rules_cppm
 

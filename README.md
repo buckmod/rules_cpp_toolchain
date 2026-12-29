@@ -13,7 +13,9 @@ list contains `toolchain("rules_cpp_toolchain", git(...))`. Buckmod
 binds the selected implementation to `@cxx_rules` for the root and the
 `toolchains` cell. For a published version, [import its exact records](https://github.com/buckmod/buckmod/blob/main/docs/workspaces.md#select-a-registry)
 and commit the resulting lock. See [workspace toolchains](https://github.com/buckmod/buckmod/blob/main/docs/toolchains.md)
-for both dependency sources and SDK inputs.
+for both dependency sources and SDK inputs. When a project supplies a
+custom toolchain callback, run `./buck2 mod check` after editing it. Buckmod
+recomputes the selected artifacts, options and profiles from the callback.
 
 Libraries declare `rules_cppm` in `deps` and request
 `platform = ["prelude", "toolchains"]`. Their own toolchain registrations
