@@ -63,17 +63,9 @@ def _sdks():
     _assert_eq(json.decode(row["profiles"]), [])
     _reject(module("app", toolchains = [clangup(targets = targets, **driver)]), index, "require a runtime")
     m = module("app", toolchains = [clangup(targets = targets, **args)])
-    available = {}
-    for _ in range(len(index) + 1):
-        requested = {}
-        probe = resolve(m, available, requested = requested)
-        new = {key: index[key] for key in requested if key not in available}
-        if not new:
-            break
-        available.update(new)
-    _assert_eq(sorted(available), sorted(index))
-    config = sections(m, resolve(m, index))
-    _assert_eq(sections(m, probe), config)
+    graph = resolve(m, index)
+    _assert_eq(sorted(graph.used), sorted(index))
+    config = sections(m, graph)
     direct = module("app", toolchains = [clangup(targets = targets, releases = index, **args)])
     separate = sections(direct, resolve(direct, {"rules_cpp_toolchain@0.1.0": index["rules_cpp_toolchain@0.1.0"]}))
     _assert_eq(config["buckmod_toolchain_cxx"], separate["buckmod_toolchain_cxx"])

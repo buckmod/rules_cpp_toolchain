@@ -6,7 +6,7 @@
 strict_cell_mappings = true
 
 [buckmod]
-inputs = 3d37d89d01bd2e86dcf4bc1a1cf19d971e75dd06004c15791d7d34baad958030
+inputs = b01d2ebeab6b0b4ebd818c7c6b2f962a0b4b36cd70f57e0caf7ca18e73416057
 toolchains = -
 modules = _bmr_buckmod__rules_cppm
 

@@ -7,9 +7,9 @@ dependencies.
 
 ## Register the toolchain
 
-The [C++ starter](https://github.com/buckmod/buck2-cpp-starter/tree/v0.4.0)
+The [C++ starter](https://github.com/buckmod/buck2-cpp-starter/tree/main)
 registers this package once in the root `MODULE.bzl`. Its `toolchains`
-list contains `toolchain("rules_cpp_toolchain", git(...))`. Buckmod
+list contains `toolchain("buckmod/rules_cpp_toolchain", git(...))`. Buckmod
 binds the selected implementation to `@cxx_rules` for the root and the
 `toolchains` cell. For a published version, [import its exact records](https://github.com/buckmod/buckmod/blob/main/docs/workspaces.md#select-a-registry)
 and commit the resulting lock. See [workspace toolchains](https://github.com/buckmod/buckmod/blob/main/docs/toolchains.md)
@@ -58,11 +58,12 @@ Use the project launcher from the consumer workspace.
 The C++ role provides `bxl explain` independently of the editor tools.
 To test changes before publication, copy the [rules directory](.)
 into a consumer workspace at `local/compiler`, set
-`overrides = {"rules_cpp_toolchain": local("local/compiler")}` in
+`overrides = {"buckmod/rules_cpp_toolchain": local("local/compiler")}` in
 the root `module()` and load `local` from `@buckmod//:defs.bzl`.
 Run `./buck2 mod resolve` and `./buck2 mod check`. This reads the
-public dependency record from the checkout's lock. Use `local_paths` only when keeping a registry
-record's dependency edges.
+public dependency record from the checkout's lock. For a published version,
+use `checkout("local/compiler")` in the same override to retain the
+registry's dependency edges. Import `checkout` from `@buckmod//:defs.bzl`.
 
 ## Host tools in cross builds
 
@@ -88,8 +89,8 @@ The first profile remains the default for target code.
 On x86-64 Linux, check out `buck2-cpp-starter` and
 `rules_cppm` alongside this repository. The tests use the starter's
 launcher and application with the local toolchain and module rules.
-The [consumer workflow](.github/workflows/consumer.yml) pins the
-starter and lists the system packages. Install DotSlash and
+The [consumer workflow](.github/workflows/consumer.yml) uses the starter
+from `STARTER_TEST_REF` (default `main`) and lists the system packages. Install DotSlash and
 run `python3 -m unittest discover -s tests -v`. Graph tests inspect
 configured actions and projected runtime keys using inert archive URLs.
 
@@ -135,7 +136,8 @@ The execution platform must permit cache uploads.
 
 ## Declare a pinned SDK
 
-Copy [clangup.bzl](clangup.bzl) into the root project as `buck/clangup.bzl`.
+The C++ starter includes [clangup.bzl](clangup.bzl) as `buck/clangup.bzl`.
+For a custom workspace copy the file from the pinned toolchain revision.
 Load `clangup` and `sdk` from `//buck:clangup.bzl` in `MODULE.bzl`.
 The adapter translates release records into ordinary toolchain arguments
 before the toolchain cell exists. Commit it with the manifest and update it

@@ -25,13 +25,13 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: buckmod/buck2-cpp-starter
-          ref: 66f08ff4bf9f92ee944958d9f114df3f9b149de0 # v0.4.0
+          ref: ${{ vars.STARTER_TEST_REF || 'main' }}
           path: buck2-cpp-starter
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: buckmod/rules_cppm
-          ref: 9a2c8f1f9cc1f98f2b325a542513b5f73e2907a8
+          ref: 99a9030ab06b0ecfdd9a5570ea40f8f23b3efee3
           path: rules_cppm
           persist-credentials: false
       - name: Install DotSlash
