@@ -1,9 +1,0 @@
-[external_cells]
-buckmod = git
-
-[cell_mappings]
-buckmod = root
-
-[external_cell_buckmod]
-git_origin = https://github.com/buckmod/buckmod.git
-commit_hash = 2e95d9433db56b19de1932461c7526d235411e7d

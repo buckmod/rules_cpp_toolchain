@@ -51,7 +51,6 @@ class Runtime(unittest.TestCase):
                 ".buckconfig.local",
                 ".buckconfig.d",
                 ".buckmod",
-                ".buck2-commands",
                 "buck-out",
                 "compile_commands.json",
                 "copier.yml",
@@ -74,7 +73,7 @@ class Runtime(unittest.TestCase):
         config.write_text(
             CELLS + "\n[build]" + config.read_text().split("[build]", 1)[1]
         )
-        self.buck = self.work / "buck2"
+        self.buck = Path(os.environ.get("BUCK2", self.work / "buck2"))
         self.prefix = os.environ.get("LLVM_PREFIX", "/usr")
         self.write(
             ".buckconfig.local",

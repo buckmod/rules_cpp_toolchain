@@ -7,7 +7,7 @@ dependencies.
 
 ## Register the toolchain
 
-The [C++ starter](https://github.com/buckmod/buck2-cpp-starter/tree/v0.3.0)
+The [C++ starter](https://github.com/buckmod/buck2-cpp-starter/tree/v0.4.0)
 registers this package once in the root `MODULE.bzl`. Its `toolchains`
 list contains `toolchain("rules_cpp_toolchain", git(...))`. Buckmod
 binds the selected implementation to `@cxx_rules` for the root and the
@@ -52,10 +52,10 @@ Use the project launcher from the consumer workspace.
 ```sh
 ./buck2 run //app:app
 ./buck2 run //app:app -m release
-./buck2 cpp explain -m release --target root//app:app
+./buck2 bxl explain -m release -- --target root//app:app
 ```
 
-The C++ role provides `cpp explain` independently of the editor tools.
+The C++ role provides `bxl explain` independently of the editor tools.
 To test changes before publication, copy the [rules directory](.)
 into a consumer workspace at `local/compiler`, set
 `overrides = {"rules_cpp_toolchain": local("local/compiler")}` in
@@ -85,7 +85,7 @@ The first profile remains the default for target code.
 
 ## SDK tests
 
-On x86-64 Linux, check out `buck2-cpp-starter` at `v0.3.0` and
+On x86-64 Linux, check out `buck2-cpp-starter` and
 `rules_cppm` alongside this repository. The tests use the starter's
 launcher and application with the local toolchain and module rules.
 The [consumer workflow](.github/workflows/consumer.yml) pins the
@@ -132,3 +132,14 @@ false. GCC uses its own CMI format. An unset upload preference inherits
 Prelude policy. Explicit arguments to `cpp_toolchains()` take precedence
 over these settings. Individual targets can override uploads.
 The execution platform must permit cache uploads.
+
+## Declare a pinned SDK
+
+Copy [clangup.bzl](clangup.bzl) into the root project as `buck/clangup.bzl`.
+Load `clangup` and `sdk` from `//buck:clangup.bzl` in `MODULE.bzl`.
+The adapter translates release records into ordinary toolchain arguments
+before the toolchain cell exists. Commit it with the manifest and update it
+when the SDK declaration changes. Installed host compilers only require
+the generic `toolchain` declaration.
+
+See [SDK examples](https://github.com/buckmod/buckmod/blob/main/docs/toolchains.md).

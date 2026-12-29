@@ -6,13 +6,9 @@ toolchains = toolchains
 none = none
 
 [external_cells]
+buckmod = bundled
 prelude = bundled
 
 [cell_mappings]
+buckmod = root
 prelude = toolchains,config=prelude,ovr_config=prelude,fbcode=none,fbcode_macros=none,fbsource=none,buck=none
-
-[command_groups]
-mod = buckmod//catalog.bxl:commands
-
-[command_outputs]
-mod.resolve = .buckconfig.d/modules.lock

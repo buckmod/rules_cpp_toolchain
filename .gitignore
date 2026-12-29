@@ -2,4 +2,3 @@ __pycache__/
 .ruff_cache/
 /buck-out/
 /.buckconfig.local
-/.buck2-commands/
