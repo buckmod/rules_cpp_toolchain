@@ -1,0 +1,21 @@
+[cells]
+root = .
+buckmod = .buckmod/buckmod
+prelude = prelude
+toolchains = toolchains
+none = none
+
+[external_cells]
+prelude = bundled
+
+[cell_mappings]
+prelude = toolchains,config=prelude,ovr_config=prelude,fbcode=none,fbcode_macros=none,fbsource=none,buck=none
+
+[buckmod]
+owner = buckmod
+
+[command_groups]
+mod = buckmod//catalog.bxl:commands
+
+[command_outputs]
+mod.resolve = .buckconfig.d/modules.lock
