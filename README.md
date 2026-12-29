@@ -11,8 +11,8 @@ The [C++ starter](https://github.com/buckmod/buck2-cpp-starter/tree/v0.3.0)
 registers this package once in the root `MODULE.bzl`. Its `toolchains`
 list contains `toolchain("rules_cpp_toolchain", git(...))`. Buckmod
 binds the selected implementation to `@cxx_rules` for the root and the
-`toolchains` cell. A published snapshot can supply an exact version
-instead of a Git pin. See [workspace toolchains](https://github.com/buckmod/buckmod/blob/main/docs/toolchains.md)
+`toolchains` cell. For a published version, [import its exact records](https://github.com/buckmod/buckmod/blob/main/docs/workspaces.md#select-a-registry)
+and commit the resulting lock. See [workspace toolchains](https://github.com/buckmod/buckmod/blob/main/docs/toolchains.md)
 for both dependency sources and SDK inputs.
 
 Libraries declare `rules_cppm` in `deps` and request
@@ -59,7 +59,7 @@ into a consumer workspace at `local/compiler`, set
 `overrides = {"rules_cpp_toolchain": local("local/compiler")}` in
 the root `module()` and load `local` from `@buckmod//:defs.bzl`.
 Run `./buck2 mod resolve` and `./buck2 mod check`. This reads the
-checkout's own manifest. Use `local_paths` only when keeping a registry
+public dependency record from the checkout's lock. Use `local_paths` only when keeping a registry
 record's dependency edges.
 
 ## Host tools in cross builds
