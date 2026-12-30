@@ -20,17 +20,17 @@ def _explain(ctx):
         "target": str(target.label),
         "constraints": axes,
         "settings": tools[0].get_attr("settings"),
-        "runtime": {k: v for k, v in info.items() if k != "abi"},
+        "runtime": {k: v for k, v in info.items() if k not in ["abi", "seed"]},
     }
+    if info.get("seed"):
+        result["seed"] = info["seed"]
     for dep in ctx.cquery().deps(tools[0]):
-        label = str(dep.label.raw_target())
-        if label == "toolchains//:runtime_msan" or (label == "toolchains//:runtime_base" and info["strategy"] == "source"):
-            retained = _axes(dep)
-            result["projected"] = retained
-            result["removed"] = {k: v for k, v in axes.items() if k not in retained}
-            seed = dep.get_attr("seed")
-            if seed:
-                result["seed"] = str(seed)
+        if str(dep.label.raw_target()) == "toolchains//:runtime":
+            for selected in ctx.cquery().deps(dep, 1):
+                if selected.label != dep.label:
+                    retained = _axes(selected)
+                    result["projected"] = retained
+                    result["removed"] = {k: v for k, v in axes.items() if k not in retained}
     if ctx.cli_args.audit:
         outputs = ctx.analysis(target).providers()[DefaultInfo].default_outputs
         if len(outputs) != 1:

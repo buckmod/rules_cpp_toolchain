@@ -1,15 +1,13 @@
-"""Clang runtime and optimization choices. The first value is the default."""
+"""Clang runtime and optimization choices. The first value is the backend default."""
 
 CONSTRAINTS = {
-    "hardening": ["debug", "none", "fast", "extensive"],
-    "stdlib": ["libc++", "driver", "libstdc++"],
+    "hardening": ["driver", "none", "fast", "extensive", "debug"],
+    "stdlib": ["driver", "libc++", "libstdc++"],
     "linker": ["system", "lld"] if host_info().os.is_macos else ["lld", "system"],
-    "rtlib": ["compiler-rt", "libgcc"],
+    "rtlib": ["compiler-rt", "libgcc"] if host_info().os.is_macos else ["driver", "compiler-rt", "libgcc"],
     "unwindlib": ["libunwind", "libgcc"] if host_info().os.is_macos else ["auto", "libgcc", "libunwind"],
     "lto": ["none", "thin", "full"],
-    "split_dwarf": ["off", "on"],
-    "non_cascading": ["off", "on"],
 }
 
-if not host_info().os.is_macos:
+if host_info().os.is_linux:
     CONSTRAINTS["runtime"] = ["default", "source"]

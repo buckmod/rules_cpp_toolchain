@@ -1,43 +1,42 @@
-"""Prelude support tools shared by the Clang and GCC toolchains."""
+"""Adapt Prelude compiler providers to the configured Clang or GCC backend."""
 
 load("@prelude//cxx:cxx_toolchain_types.bzl", "BinaryUtilitiesInfo", "CCompilerInfo", "CxxCompilerInfo", "CxxObjectFormat", "CxxPlatformInfo", "CxxToolchainInfo", "LinkerInfo", "RuntimeDependencyHandling")
 load("@prelude//cxx:debug.bzl", "SplitDebugMode")
-load("@prelude//tests:test_toolchain.bzl", "noop_test_toolchain")
-load("@prelude//toolchains:genrule.bzl", "system_genrule_toolchain")
-load("@prelude//toolchains:python.bzl", "system_python_bootstrap_toolchain")
-load("@prelude//toolchains:remote_test_execution.bzl", "remote_test_execution_toolchain")
 load("@prelude//cxx/modules:toolchain.bzl", "toolchain_root")
-load("//config:backend.bzl", "constraints")
+load(":runtime.bzl", "CxxRuntimeInfo")
 
-def config_value(axis, settings, default = []):
-    config = "toolchains//config:"
-    values = {config + "{}[{}]".format(axis, key): value for key, value in settings.items()}
-    values["DEFAULT"] = default
-    return select(values)
-
-def project_flags(standard, sanitizer_flags):
-    """Shared driver, compile and C++ defaults for both compiler families."""
+def compiler_flags(settings, standard):
+    """Translate language and instrumentation constraints into compiler options."""
     if standard not in ["20", "23", "26"]:
         fail("Expected C++ standard 20, 23 or 26")
-    if sanitizer_flags == None:
-        sanitizer_flags = ["-fno-omit-frame-pointer", "-fno-sanitize-recover=all"]
+    choose = settings.select
+    debug = {"full": ["-g"], "none": ["-g0"]}
+    if "split" in settings.axes["debug_info"]:
+        debug["split"] = ["-g", "-gsplit-dwarf=single"]
     return struct(
-        driver = ["-pthread"] + config_value("sanitizer", {
-            name: ["-fsanitize=" + name] for name in ["address", "thread", "undefined", "leak"]
-        }),
-        compile = config_value("compilation_mode", {
-            "debug": ["-g"],
-            "opt": ["-O2", "-g0", "-DNDEBUG"],
-        }) + config_value("sanitizer", {"none": []}, sanitizer_flags),
-        cxx = ["-std=c++" + standard] + config_value("exceptions", {"off": ["-fno-exceptions"]}) + config_value("rtti", {"off": ["-fno-rtti"]}),
+        driver = choose("sanitizer", {
+            name: ["-fsanitize=" + name] for name in settings.axes["sanitizer"] if name != "none"
+        }) + choose("ubsan", {"on": ["-fsanitize=undefined"]}),
+        compile = choose("optimization", {"speed": ["-O2"], "size": ["-Os"]}) + choose("debug_info", debug) + choose("assertions", {"off": ["-DNDEBUG"]}),
+        cxx = ["-std=c++" + standard] + choose("exceptions", {"off": ["-fno-exceptions"]}) + choose("rtti", {"off": ["-fno-rtti"]}),
     )
 
-def common_toolchains(register_python):
-    system_genrule_toolchain(name = "genrule", visibility = ["PUBLIC"])
-    if register_python:
-        system_python_bootstrap_toolchain(name = "python_bootstrap", visibility = ["PUBLIC"])
-    noop_test_toolchain(name = "test", visibility = ["PUBLIC"])
-    remote_test_execution_toolchain(name = "remote_test_execution", visibility = ["PUBLIC"])
+def project_options(settings, *, standard):
+    """Provide overridable defaults for projects using the standard C++ presets."""
+    choose = settings.select
+    instrumentation = ["-fno-omit-frame-pointer", "-fno-sanitize-recover=all"]
+    options = dict(
+        standard = standard,
+        driver_flags = ["-pthread"],
+        compile_flags = choose("sanitizer", {
+            "none": choose("ubsan", {"on": instrumentation}),
+        }, instrumentation),
+        link_style = "static",
+        runtime_dependency_handling = "symlink",
+    )
+    if settings.compiler == "clang":
+        options["gc_sections"] = True
+    return options
 
 def _fields(info, **overrides):
     # Preserve all fields supplied by Prelude's system and archive toolchains.
@@ -46,6 +45,23 @@ def _fields(info, **overrides):
 def _configured_cxx(ctx):
     base = ctx.attrs.base[CxxToolchainInfo]
     platform = ctx.attrs.base[CxxPlatformInfo]
+    runtime = ctx.attrs.runtime[CxxRuntimeInfo] if ctx.attrs.runtime else None
+    memory = ctx.attrs.settings["sanitizer"] == "memory"
+    if memory and (not runtime or runtime.instrumentation != "memory"):
+        fail("MSan requires an instrumented C++ runtime. Set msan_runtime to a CxxRuntimeInfo target with instrumentation = 'memory'.")
+    if runtime and not memory and runtime.instrumentation != "none":
+        fail("The selected runtime needs " + runtime.instrumentation + " instrumentation")
+    if runtime:
+        # Clang uses the first matching -B path when looking up the std manifest.
+        cc = base.c_compiler_info
+        cxx = base.cxx_compiler_info
+        linker = base.linker_info
+        base = CxxToolchainInfo(**_fields(
+            base,
+            c_compiler_info = CCompilerInfo(**_fields(cc, compiler_flags = runtime.compile_flags + cc.compiler_flags)),
+            cxx_compiler_info = CxxCompilerInfo(**_fields(cxx, compiler_flags = runtime.compile_flags + runtime.cxx_flags + cxx.compiler_flags)),
+            linker_info = LinkerInfo(**_fields(linker, linker_flags = runtime.link_flags + linker.linker_flags)),
+        ))
     if ctx.attrs.upload != None:
         base = CxxToolchainInfo(**_fields(
             base,
@@ -81,6 +97,7 @@ _configured_toolchain = rule(
     attrs = {
         "upload": attrs.option(attrs.bool(), default = None),
         "settings": attrs.dict(attrs.string(), attrs.string()),
+        "runtime": attrs.option(attrs.dep(providers = [CxxRuntimeInfo]), default = None),
         "runtime_info": attrs.dict(attrs.string(), attrs.string()),
         "base": attrs.toolchain_dep(providers = [CxxToolchainInfo, CxxPlatformInfo]),
         "prefix": attrs.option(attrs.string(), default = None),
@@ -92,22 +109,24 @@ _configured_toolchain = rule(
     },
 )
 
-def configured_toolchain(allow_cache_upload = None, prefix = None, distribution = None, gcc = False, runtime_dependency_handling = None, runtime_info = {}):
+def configured_toolchain(settings, *, allow_cache_upload, prefix, runtime_dependency_handling, runtime_info, distribution = None, runtime = None):
+    gcc = settings.compiler == "gcc"
     _configured_toolchain(
         name = "cxx",
         base = ":cxx_base",
         upload = allow_cache_upload,
         # Buck2 omits implicit constraint defaults from configuration_info().
         settings = {
-            axis: config_value(axis, {value: value for value in values}, values[0])
-            for axis, values in constraints("gcc" if gcc else "clang").items()
+            axis: settings.select(axis, {value: value for value in values}, settings.defaults[axis])
+            for axis, values in settings.axes.items()
         },
         runtime_info = runtime_info,
+        runtime = runtime,
         runtime_dependency_handling = runtime_dependency_handling,
         prefix = prefix,
         distribution = distribution,
-        split = False if gcc else config_value("split_dwarf", {"on": True}, False),
-        lto = config_value("lto", {"none": False}, True),
-        gcno = config_value("coverage", {"on": gcc}, False),
+        split = settings.select("debug_info", {"split": True}, False) if "split" in settings.axes["debug_info"] else False,
+        lto = settings.select("lto", {"none": False}, True),
+        gcno = settings.select("coverage", {"on": gcc}, False),
         visibility = ["PUBLIC"],
     )

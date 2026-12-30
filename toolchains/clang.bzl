@@ -2,10 +2,9 @@
 
 load("@prelude//cxx:cxx_toolchain_types.bzl", "LinkerType")
 load("@prelude//toolchains:cxx.bzl", "CxxToolsInfo", "cxx_tools_info_toolchain", "system_cxx_toolchain")
-load(":common.bzl", "configured_toolchain", "project_flags", _select = "config_value")
-load("@prelude//cxx/modules:toolchain.bzl", "module_toolchain", "toolchain_root")
-load("//config:sdk.bzl", "native_triple")
-load(":runtime.bzl", "runtime_flags", "sdk_path", "target_flags")
+load("@prelude//cxx/modules:toolchain.bzl", "toolchain_root")
+load(":common.bzl", "compiler_flags", "configured_toolchain")
+load(":runtime.bzl", "select_runtime")
 
 def _llvm_tools_impl(ctx):
     root = toolchain_root(None, ctx.attrs.distribution)
@@ -31,35 +30,40 @@ def _llvm_tools_impl(ctx):
 # Prelude configures this target and its distribution for the execution platform.
 _llvm_tools = rule(impl = _llvm_tools_impl, attrs = {"distribution": attrs.dep()})
 
-def clang_toolchains(
-        targets = {},
-        select_sdk = None,
+def clang_toolchain(
+        settings,
+        *,
+        standard,
+        driver_flags = [],
+        target_flags = [],
+        target_compatible_with = [],
+        runtime = None,
+        source_runtime = None,
+        msan_runtime = None,
+        runtime_drop_axes = [],
+        runtime_info = {},
+        auto_unwindlib = None,
         unwind_dir = "",
         portable_bmi = False,
         allow_cache_upload = None,
         prefix = None,
-        standard = "23",
         compile_flags = [],
         c_flags = [],
         cxx_flags = [],
         link_flags = [],
-        sysroot = "",
-        target_triple = "",
-        runtime_prefix = None,
-        runtime_sources = None,
-        runtime_jobs = 4,
-        runtime_linkage = "static",
-        runtime_environment = "",
-        link_style = "static",
-        runtime_dependency_handling = "symlink",
+        link_style = "shared",
+        runtime_dependency_handling = None,
         distribution = None,
         post_link_flags = [],
         link_ordering = None,
         supports_content_based_paths = False,
-        gc_sections = True,
-        sanitizer_flags = None):
-    """Register the project C++ toolchain and matching named-module tools."""
-    flags = project_flags(standard, sanitizer_flags)
+        gc_sections = False):
+    """Provide toolchains//:cxx for Clang using the workspace's constraint labels."""
+    if settings.compiler != "clang":
+        fail("Expected clang settings")
+    config = settings.package
+    choose = settings.select
+    flags = compiler_flags(settings, standard)
     if distribution != None:
         if prefix != None:
             fail("Specify either prefix or distribution, not both")
@@ -67,9 +71,7 @@ def clang_toolchains(
         register = cxx_tools_info_toolchain
         tools = {"cxx_tools_info": ":llvm_tools"}
     else:
-        if prefix == None:
-            prefix = "/usr"
-        if not prefix.startswith("/"):
+        if not prefix or not prefix.startswith("/"):
             fail("Expected an absolute LLVM prefix")
         llvm = prefix + "/bin/"
         register = system_cxx_toolchain
@@ -82,71 +84,61 @@ def clang_toolchains(
             "ranlib": llvm + "llvm-ranlib",
             "nm": llvm + "llvm-nm",
         }
-    if runtime_prefix and not target_triple and not sysroot:
-        target_triple = native_triple()
-    runtime = _select("stdlib", {"libc++": ["-stdlib=libc++"], "libstdc++": ["-stdlib=libstdc++"]})
-    common = flags.driver + _select("lto", {
+    selected = select_runtime(settings, runtime, source_runtime, msan_runtime, runtime_drop_axes, runtime_info.get("strategy"))
+    stdlib = choose("stdlib", {"libc++": ["-stdlib=libc++"], "libstdc++": ["-stdlib=libstdc++"]})
+    common = driver_flags + flags.driver + choose("lto", {
         "thin": ["-flto=thin"],
         "full": ["-flto=full"],
     })
-    common = common + _select("coverage", {"on": ["-fprofile-instr-generate=.coverage/%m-%p.profraw"]})
-    if host_info().os.is_macos:
-        if runtime_sources or runtime_prefix:
-            fail("Split LLVM runtimes require Linux")
-        sdk = struct(target = target_flags(target_triple, sdk_path(sysroot)), compile = [], cxx = [], link = [])
-    else:
-        sdk = runtime_flags(targets, select_sdk, prefix, distribution, target_triple, sysroot, runtime_prefix, runtime_sources, runtime_jobs, runtime_linkage, runtime_environment)
-        common = common + _select("sanitizer", {"memory": ["-fsanitize=memory"]})
-        compile_flags = _select("sanitizer", {
-            "memory": ["-fsanitize-memory-track-origins=2"],
-        }) + compile_flags
-    common = sdk.target + common
-    compile = common + flags.compile + sdk.compile
+    common = common + choose("coverage", {"on": ["-fprofile-instr-generate=.coverage/%m-%p.profraw"]})
+    if "memory" in settings.axes["sanitizer"]:
+        compile_flags = choose("sanitizer", {"memory": ["-fsanitize-memory-track-origins=2"]}) + compile_flags
+    common = target_flags + common
+    compile = common + flags.compile + compile_flags
     if gc_sections:
         compile = compile + ["-ffunction-sections", "-fdata-sections"]
         strip_flag = "-Wl,-dead_strip" if host_info().os.is_macos else "-Wl,--gc-sections"
         link_flags = [strip_flag] + link_flags
-    compile = compile + _select("coverage", {"on": ["-fcoverage-mapping"]})
-    compile = compile + _select("split_dwarf", {"on": ["-g", "-gsplit-dwarf=single"]})
-    hardening = _select("hardening", {
+    compile = compile + choose("coverage", {"on": ["-fcoverage-mapping"]})
+    hardening = choose("hardening", {
         mode: ["-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_" + mode.upper()]
         for mode in ["none", "fast", "extensive", "debug"]
     })
-    cxx = compile + sdk.cxx + flags.cxx + runtime + _select("stdlib", {"libc++": hardening})
+    cxx = compile + flags.cxx + stdlib + choose("stdlib", {"libc++": hardening})
     # A cached PCM can outlive the workspace that supplied its headers.
     if portable_bmi:
         cxx = cxx + ["-Xclang", "-fmodules-embed-all-files"]
     if host_info().os.is_macos:
-        config = "toolchains//config:"
-        tools["target_compatible_with"] = [
+        tools["target_compatible_with"] = target_compatible_with + [
             config + "linker[system]",
             config + "rtlib[compiler-rt]",
             config + "unwindlib[libunwind]",
-            config + "split_dwarf[off]",
         ]
         unwindlib = "libunwind"
-        link = common + runtime + link_flags
+        link = common + stdlib + link_flags
     else:
-        config = "toolchains//config:"
-        required = [
-            config + "stdlib[libc++]",
-            config + "linker[lld]",
-            config + "rtlib[compiler-rt]",
-        ] + _select("unwindlib", {"auto": []}, [config + "unwindlib[libunwind]"])
-        tools["target_compatible_with"] = sdk.compatible + sdk.select_runtime(required, [])
-        unwindlib = sdk.select_runtime("libunwind", _select("unwindlib", {"libunwind": "libunwind"}, "libgcc"))
-        unwinder = _select("unwindlib", {
-            "libunwind": ["--unwindlib=libunwind"] + (["-L" + unwind_dir] if unwind_dir else []),
-        }, ["--unwindlib=libgcc"])
+        tools["target_compatible_with"] = target_compatible_with
+        if auto_unwindlib not in [None, "libunwind", "libgcc"]:
+            fail("Expected libunwind or libgcc for auto_unwindlib")
+
+        def host_unwinder(driver, gcc, llvm):
+            auto = {"libunwind": llvm, "libgcc": gcc}.get(auto_unwindlib, choose("rtlib", {"driver": driver}, gcc))
+            return choose("unwindlib", {
+                "auto": auto,
+                "libunwind": llvm,
+            }, gcc)
+
+        unwindlib = host_unwinder("driver", "libgcc", "libunwind")
+        unwinder = host_unwinder([], ["--unwindlib=libgcc"], ["--unwindlib=libunwind"] + (["-L" + unwind_dir] if unwind_dir else []))
         # Prelude selects LLD for Clang on Linux.
-        link = _select("linker", {"system": ["-fuse-ld=ld"]}) + common + runtime + sdk.link + _select("rtlib", {
+        link = choose("linker", {"system": ["-fuse-ld=ld"]}) + common + stdlib + choose("rtlib", {
             "compiler-rt": ["--rtlib=compiler-rt"],
             "libgcc": ["--rtlib=libgcc"],
-        }) + sdk.select_runtime(["--unwindlib=libunwind"], unwinder) + link_flags
+        }) + unwinder + link_flags
     register(
         name = "cxx_base",
-        c_flags = compile + compile_flags + c_flags,
-        cxx_flags = cxx + compile_flags + cxx_flags,
+        c_flags = compile + c_flags,
+        cxx_flags = cxx + cxx_flags,
         link_flags = link,
         link_style = link_style,
         link_ordering = link_ordering,
@@ -156,20 +148,16 @@ def clang_toolchains(
         **tools
     )
     configured_toolchain(
+        settings,
         allow_cache_upload = allow_cache_upload,
         prefix = prefix,
         distribution = distribution,
         runtime_dependency_handling = runtime_dependency_handling,
-        runtime_info = {
+        runtime = selected.dep,
+        runtime_info = runtime_info | {
+            "strategy": selected.strategy,
             "compiler": "clang",
             "unwindlib": unwindlib,
             "standard": standard,
-        } | ({"strategy": "system"} if host_info().os.is_macos else sdk.info),
-    )
-    module_toolchain(
-        name = "modules",
-        prefix = prefix,
-        distribution = distribution,
-        experimental_non_cascading = _select("non_cascading", {"on": True}, False),
-        visibility = ["PUBLIC"],
+        },
     )

@@ -1,127 +1,159 @@
 # rules_cpp_toolchain
 
-The root workspace selects compiler flags, SDKs and execution policy for
-Prelude C++ targets, including named modules. The rules in this repository
-construct the toolchains. The project creates them in `toolchains//:`.
+Register a Clang or GCC compiler for Prelude C++ targets. The root project
+chooses the language standard, build presets, SDKs and supporting tools.
+Libraries use the compiler registered by their consumer.
 
-## Configure a workspace
+## Register a compiler
 
 The [C++ starter](https://github.com/buckmod/buck2-cpp-starter) pins this
-package as `cxx_rules` in the root manifest's `dev_deps`. Buckmod chooses
-the revision. The root project registers one set of C++ toolchains for all
-its dependencies. A library can use a different setup for its own development.
+package as `cxx_rules` in its root `dev_deps`. The root cell loads the package
+and exposes its own bindings to the `toolchains` cell. This keeps the
+dependency local to the workspace even when another project imports a library.
 
-| Starter file | Responsibility |
-| --- | --- |
-| `PACKAGE` and `buck/config.bzl` | Register the root's modifier aliases and defaults using Prelude. |
-| `buck/sdk.bzl` | Describe the compiler and profiles as plain data. |
-| `buck/rules.bzl` | Read project options, bind SDK inputs and call the registration macros. |
-| `buck/toolchains/config/TOOLCHAINS` | Declare settings and platforms under `toolchains//config:`. |
-| `buck/toolchains/TOOLCHAINS` | Register the compiler, module tools and support targets. |
-
-For a custom setup, call `cpp_constraints(compiler = "clang")` in
-`toolchains//config:` and `cpp_toolchains(compiler = "clang", prefix = "/usr")`
-in `toolchains//:`. The entry points live in [config/defs.bzl](config/defs.bzl)
-and [toolchains/defs.bzl](toolchains/defs.bzl). Use the same compiler and target
-profiles for both calls. For a pinned SDK, pass the project profiles to
-`cpp_constraints`, then pass the resolved `selection.targets` and the options
-returned by `declare_sdk(selection)` to `cpp_toolchains`. The toolchain
-constructors take their inputs as arguments. The starter maps `[cxx] compiler`
-to `clang` or `gcc` and supplies the matching prefix and cache policy.
-
-A consumer can also register its own Prelude toolchains. The consumer needs
-`toolchains//:cxx` and `toolchains//:modules` from the same compiler installation
-and the support tools used by Prelude. Library build files should reference
-only the platform interfaces they actually use.
-
-## Pin a Linux SDK
-
-Generate `buck/pins.json` from exact revisions with the
-[pin generator](tools/clangup_index.py). It checks the manifest digests
-and artifact metadata against the selected releases.
-
-```sh
-python3 ../rules_cpp_toolchain/tools/clangup_index.py \
-  clang@23.1.8-1 libcxx@23.1.8-1 el7@2026.12.1-1 el8@2026.12.1-1 > buck/pins.json
-```
-
-Set `buck/sdk.bzl` to select a host compiler and target profiles.
+For a small C++20 workspace, define two functions in `buck/rules.bzl`.
+Share one [settings value](config/defs.bzl) so compiler selects use the
+labels declared by the configuration package.
 
 ```python
-SDK = dict(
-    compiler = "clang@23.1.8-1",
-    runtime = "libcxx@23.1.8-1",
-    host = "x86_64-unknown-linux-gnu",
-    targets = {
-        "host": struct(triple = "x86_64-unknown-linux-gnu", sysroot = "el7@2026.12.1-1"),
-        "arm": struct(triple = "aarch64-unknown-linux-gnu", sysroot = "el8@2026.12.1-1"),
-    },
-)
+load("@cxx_rules//config:defs.bzl", "cxx_settings", "declare_constraints")
+load("@cxx_rules//toolchains:clang.bzl", "clang_toolchain")
+
+_settings = cxx_settings("clang", package = "toolchains//options:")
+
+def options():
+    declare_constraints(_settings)
+
+def register():
+    clang_toolchain(_settings, prefix = "/usr", standard = "20")
 ```
 
-Commit both files. The first profile supplies the default target.
-`./buck2 build -m arm //app:app` selects the ARM64 profile.
-The adapter checks compatibility while loading the profile table.
-Prelude downloads selected archives by their pinned SHA-256 on demand.
-Use `linkage = "shared"` for a shared runtime and `source = True` to
-build the runtime from source. An unavailable compatible binary also
-selects the source build. MSan builds an instrumented runtime using the
-matching seed. Keep `SDK = {}` for a system toolchain.
+Call `options()` from `toolchains//options:` and `register()` from
+`toolchains//:`. Both build files load their functions from
+`@root//buck:rules.bzl`. Register the support tools used by your targets
+in the same cell. For example, a `cxx_binary` can use the system Python
+bootstrap toolchain.
 
-Use `./buck2 mod explain cxx_rules` for the rules revision and
-`./buck2 bxl explain -- --target root//app:app --audit true` for
-the configured runtime and target ABI. SDK edits take effect on the
-next Buck2 invocation and leave the module lock unchanged.
+```python
+load("@prelude//toolchains:python.bzl", "system_python_bootstrap_toolchain")
+load("@root//buck:rules.bzl", "register")
 
-## Host tools in cross builds
-
-A target SDK controls compilation for the requested platform. An executable
-used by a `genrule` through `$(exe :codegen)`, such as a FlatBuffers
-generator, runs with a GNU SDK matching the Linux host CPU. Register a
-native profile alongside the cross profile. A single native match is
-selected regardless of declaration order. If several profiles match,
-select one by name in the root configuration.
-
-```ini
-[cxx]
-host_sdk = host
+system_python_bootstrap_toolchain(name = "python_bootstrap", visibility = ["PUBLIC"])
+register()
 ```
 
-A workspace with only cross profiles can build targets that need no C++
-execution dependencies. Inspect the generator and target profiles together
-with `./buck2 cquery 'filter("toolchains//:cxx$",deps(//gen:target))' -m arm --json --output-attribute runtime_info`.
-The first profile remains the default for target code.
+For Linux GCC, use `cxx_settings("gcc", ...)` and
+[`gcc_toolchain`](toolchains/gcc.bzl). Both backends provide
+`toolchains//:cxx`. For named modules, register Prelude's `module_toolchain`
+as `toolchains//:modules` with the same `prefix` or Clang `distribution`.
+The root also registers any test, remote test or genrule tools it uses.
 
-## SDK tests
+## Configuration model
 
-On x86-64 Linux, check out `buck2-cpp-starter` alongside this repository. The tests use the starter's
-launcher and application with the local toolchain and bundled Prelude.
-The [consumer workflow](.github/workflows/consumer.yml) uses the starter
-from `STARTER_TEST_REF` (default `main`) and lists the system packages. Install DotSlash and
-run `python3 -m unittest discover -s tests -v`. Graph tests inspect
-configured actions and projected runtime keys using inert archive URLs.
+An optimized application may need debug symbols for a crash report. In the
+starter, use `-m release -m symbols` to keep the release optimization and
+enable debug information. The project defines the preset. Buck2 applies
+its [modifiers](https://buck2.build/docs/users/how_tos/modifiers_setup/) and
+the toolchain translates the resulting settings into compiler and linker flags.
 
-To also compile runtimes, set `LLVM_PREFIX`, `SDK_SYSROOT`,
-`SDK_RUNTIME_PREFIX` and `SDK_RUNTIME_SOURCES` to absolute paths to a
-matching clangup Linux Clang installation, GNU sysroot, extracted
-libc++ runtime and runtime sources. The source can be a directory or
-tar archive. Set `SDK_RUNTIME_JOBS` to control parallelism. The same test
-command checks static and shared linking, inspects the standard module
-inputs and runs both initialized and deliberately uninitialized MSan probes.
+| Term | Meaning | Starter example |
+| --- | --- | --- |
+| Preset | A project-defined alias for a group of modifiers | `release` selects optimization, debug info, assertions, LTO and, for Clang, libc++ hardening |
+| Constraint setting | One independent choice, also called an axis | `optimization` can take `none`, `speed` or `size` |
+| Constraint value | One specific choice for a setting | `toolchains//config:optimization[speed]` |
+| Modifier | An instruction to change a configuration | `-m symbols` sets `debug_info[full]` |
+| Configuration | The effective constraints and configuration values Buck2 uses for a configured target | After `-m release -m symbols`, the target has both `optimization[speed]` and `debug_info[full]` |
+| Target platform | The starting configuration for the target being built | A Linux ARM64 platform with a selected SDK |
+| Execution platform | The environment and executor Buck2 selects to run build actions | A local x86-64 Linux host running a code generator for the ARM64 build |
+| Toolchain | Tools and build instructions a project registers for a configuration | `toolchains//:cxx` supplies the compiler, runtime inputs and flags |
 
-To run the cross-generator probe on x86-64 Linux, use the same
-`LLVM_PREFIX`. Set `SDK_HOST_SYSROOT` and `SDK_HOST_RUNTIME` to the
-x86-64 EL7 and libc++ archives, and `SDK_ARM_SYSROOT` and
-`SDK_ARM_RUNTIME` to the AArch64 EL8 and libc++ archives. Use the
-published `.tar.zst` files for these four variables.
+The starter defines `debug`, `fastbuild` and `release` in the root project.
+For a given setting, the last command-line modifier wins. A preset and its
+explicit expansion select the same configured target. Inspect the effective
+settings by passing the build's modifiers to `bxl explain` in the same order.
 
 ```sh
-python3 -m unittest discover -s tests -v -k test_cross_generator
+./buck2 build //app:app -m release -m symbols -m no_lto
+./buck2 bxl explain -m release -m symbols -m no_lto -- --target root//app:app
+./buck2 test //app:smoke -m debug -m asan -m ubsan
 ```
 
-The first profile targets ARM64. The generator requires x86-64 at
-compile time and runs on the host. The application includes the generated
-header and requires AArch64. The test checks its ELF machine field.
+### Choose a policy
+
+`cxx_settings` uses the first choice on each axis as its default.
+Pass `defaults` to change individual values. Use `application_axes`
+to add an independent setting such as a test switch. Read each setting
+where its value matters, for example
+`settings.select("assertions", {"off": ["-DNDEBUG"]})`.
+
+The starter opts into two helpers. [`project_settings`](config/defs.bzl)
+selects full debug information by default. For Clang it also selects
+libc++, debug hardening and compiler-rt. [`project_options`](toolchains/common.bzl)
+returns a dictionary with the requested language standard, `-pthread`,
+sanitizer diagnostics, static library linkage and link-time section
+collection for Clang. Override any entry before registering the toolchain.
+`link_style` controls linking of project libraries. The runtime supplier
+chooses how to link the C++ runtime.
+
+The workspace chooses one compiler family and language standard per
+registration. The starter reads `[cxx] compiler` at loading time.
+`driver_flags` apply to compilation and linking, `compile_flags` to C and
+C++ compilation, and `c_flags`, `cxx_flags` or `link_flags` to individual
+steps. Standard module BMIs use the configured C++ compiler and its flags.
+
+### Supply a runtime
+
+For Linux Clang, pass targets providing [`CxxRuntimeInfo`](toolchains/runtime.bzl).
+`cxx_runtime` wraps arguments for C and C++ compilation, additional C++ flags
+and link flags. Reference artifacts with `$(location ...)` in those arguments.
+The optional `files` target exposes its outputs for inspection.
+
+```python
+load("@cxx_rules//toolchains:runtime.bzl", "cxx_runtime")
+
+def instrumented_runtime():
+    cxx_runtime(
+        name = "checked",
+        files = ":msan_sdk",
+        instrumentation = "memory",
+        cxx_flags = ["-nostdinc++", "-isystem$(location :msan_sdk)/include/c++/v1"],
+        link_flags = ["-L$(location :msan_sdk)/lib"],
+    )
+```
+
+This example assumes a matching instrumented libc++ under `:msan_sdk`.
+Supply any additional target-specific headers, compiler resources and
+module search paths required by the SDK. Pass `msan_runtime = ":checked"`
+to `clang_toolchain`. The provider declares instrumentation. Verify the
+actual binaries with a diagnostic test.
+
+| Selection | Input |
+| --- | --- |
+| Default | `runtime`, or the installed compiler's runtime |
+| `runtime[source]` | `source_runtime` |
+| `sanitizer[memory]` | `msan_runtime`, including when source mode is enabled |
+
+The toolchain rejects missing or mismatched instrumentation. It selects
+the variant first and then optionally removes the axes listed in
+`runtime_drop_axes` on the dependency edge to that variant. Keep every
+setting that affects its build. For example, an SDK that builds libc++
+with fixed optimization can drop application optimization and debug info
+while retaining target CPU, OS and SDK. Standard modules stay in the
+application configuration.
+
+The [optional clangup adapter](https://github.com/buckmod/buck2-cpp-starter/tree/main/examples/clangup)
+shows a complete supplier, including prebuilt runtimes, target sysroots,
+source builds, MSan and cross-compilation. Projects can supply their own
+targets through the same interface.
+
+## Verify the toolchain
+
+On x86-64 Linux, check out the matching `buck2-cpp-starter` beside this
+repository. Install DotSlash and the packages in the
+[consumer workflow](.github/workflows/consumer.yml). Run
+`python3 -m unittest discover -s tests -v` from this repository. The
+tests load the local rules in a temporary consumer, exercise both
+compilers and check the resulting flags and runtime dependencies.
 
 ## Cache and portable modules
 
@@ -137,6 +169,7 @@ allow_cache_upload = true
 
 `portable_bmi` embeds referenced files in Clang modules. It defaults to
 false. GCC uses its own CMI format. An unset upload preference inherits
-Prelude policy. Explicit arguments to `cpp_toolchains()` take precedence
-over these settings. Individual targets can override uploads.
+Prelude policy. Pass `allow_cache_upload` or `portable_bmi` directly to
+the starter's `cpp_toolchains()` to override the workspace settings.
+Individual targets can override uploads.
 The execution platform must permit cache uploads.

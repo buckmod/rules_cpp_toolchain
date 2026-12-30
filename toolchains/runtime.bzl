@@ -1,8 +1,35 @@
-"""Build a target runtime with the host compiler before configuring C++ actions."""
+"""Select an instrumented runtime before projecting away application constraints."""
 
-load("@prelude//cxx/modules:toolchain.bzl", "toolchain_root")
-load("//config:sdk.bzl", "native_triple", "platform_constraints")
-load(":common.bzl", _select = "config_value")
+CxxRuntimeInfo = provider(fields = {
+    "compile_flags": provider_field(list[typing.Any]),
+    "cxx_flags": provider_field(list[typing.Any]),
+    "link_flags": provider_field(list[typing.Any]),
+    "instrumentation": provider_field(str),
+})
+
+def _runtime_impl(ctx):
+    a = ctx.attrs
+    outputs = a.files[DefaultInfo].default_outputs if a.files else []
+    return [
+        DefaultInfo(default_outputs = outputs),
+        CxxRuntimeInfo(
+            compile_flags = a.compile_flags,
+            cxx_flags = a.cxx_flags,
+            link_flags = a.link_flags,
+            instrumentation = a.instrumentation,
+        ),
+    ]
+
+cxx_runtime = rule(
+    impl = _runtime_impl,
+    attrs = {
+        "files": attrs.option(attrs.dep(), default = None),
+        "compile_flags": attrs.list(attrs.arg(), default = []),
+        "cxx_flags": attrs.list(attrs.arg(), default = []),
+        "link_flags": attrs.list(attrs.arg(), default = []),
+        "instrumentation": attrs.enum(["none", "memory"], default = "none"),
+    },
+)
 
 def _runtime_cfg_impl(ctx):
     ignored = [dep[ConstraintSettingInfo].label for dep in ctx.attrs.ignore]
@@ -23,196 +50,44 @@ _runtime_cfg = rule(
 )
 
 def _selected_impl(ctx):
-    return [DefaultInfo(default_output = ctx.attrs.runtime[DefaultInfo].default_outputs[0])]
+    dep = ctx.attrs.runtime
+    return [dep[DefaultInfo], dep[CxxRuntimeInfo]]
 
 _selected = rule(
     impl = _selected_impl,
-    attrs = {"runtime": attrs.transition_dep(cfg = "toolchains//:runtime_cfg")},
-)
-
-_BUILD = """
-set -euo pipefail
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-src=$1
-if [[ -f $src ]]; then
-    mkdir "$work/src"
-    tar -xf "$src" -C "$work/src"
-    src=$work/src
-fi
-export CLANGUP_PREFIX=$(realpath "$2")
-export CLANGUP_JOBS=$6
-unset CLANGUP_SOURCE
-bash "$src/build-linux.sh" "$3" "$4" "$5" "$work/build" "${@:7}" >"$work/build.log" 2>&1 || {
-    tail -80 "$work/build.log" >&2
-    exit 1
-}
-lib=$5/lib/$3
-manifest=$("$CLANGUP_PREFIX/bin/clang++" --target="$3" --sysroot="$4" -stdlib=libc++ -B"$lib" -print-library-module-manifest-path)
-if ! [[ "$manifest" -ef "$lib/libc++.modules.json" ]]; then
-    echo "Clang selected $manifest instead of $lib/libc++.modules.json" >&2
-    exit 1
-fi
-"""
-
-def _build_impl(ctx):
-    a = ctx.attrs
-    src = a.src or a.local_src
-    if not src or not a.triple or not a.sysroot:
-        fail("Building libc++ requires runtime_sources, target_triple and sysroot in cpp_toolchains()")
-    if a.seed and not a.triple.endswith("-linux-gnu"):
-        fail("MSan requires a glibc sysroot")
-    if a.jobs < 1:
-        fail("runtime_jobs must be positive")
-    out = ctx.actions.declare_output("runtime", dir = True)
-    cmd = cmd_args(
-        "/bin/bash", "-c", _BUILD, "build-runtime",
-        src, toolchain_root(a.prefix, a.distribution), a.triple,
-        a.sysroot, out.as_output(), str(a.jobs),
-    )
-    if a.seed:
-        cmd.add("--msan", a.seed, a.linkage)
-    # A worker image supplies CMake, Ninja and the other host programs.
-    ctx.actions.run(
-        cmd,
-        category = "llvm_runtime",
-        local_only = not a.environment,
-        allow_cache_upload = bool(a.environment),
-        env = {"CPP_RUNTIME_ENVIRONMENT": a.environment},
-    )
-    return [DefaultInfo(default_output = out)]
-
-_build = rule(
-    impl = _build_impl,
     attrs = {
-        "prefix": attrs.option(attrs.string(), default = None),
-        "distribution": attrs.option(attrs.exec_dep(), default = None),
-        "src": attrs.option(attrs.source(allow_directory = True), default = None),
-        "local_src": attrs.option(attrs.string(), default = None),
-        "triple": attrs.string(),
-        "sysroot": attrs.option(attrs.arg(), default = None),
-        "environment": attrs.string(),
-        "linkage": attrs.enum(["static", "shared"], default = "static"),
-        "jobs": attrs.int(),
-        "seed": attrs.option(attrs.arg(), default = None),
+        "runtime": attrs.transition_dep(cfg = "toolchains//:runtime_cfg", providers = [CxxRuntimeInfo]),
     },
 )
 
-def sdk_path(value):
-    if not value or value.startswith("/"):
-        return value
-    if not value.startswith(":") and "//" not in value:
-        fail("Expected an absolute path or a Buck2 label, got " + value)
-    return "$(location {})".format(value)
+def select_runtime(settings, runtime, source_runtime, msan_runtime, drop_axes, strategy):
+    """Resolve the variant first. Only discard axes the supplier declares irrelevant."""
+    if strategy == None:
+        strategy = "provided" if runtime != None else "system"
+    if "runtime" not in settings.axes:
+        if msan_runtime != None or source_runtime != None:
+            fail("This toolchain does not support source or MSan variants")
+        return struct(dep = runtime, strategy = strategy)
+    if drop_axes and runtime == None:
+        # A transition dependency must be a target, including for the host default.
+        cxx_runtime(name = "system_runtime")
+        runtime = ":system_runtime"
 
-def _paths(root, triple, sysroot, linkage):
-    lib = root + "/lib/" + triple
-    # Prelude queries the manifest with the compile flags, before linking.
-    driver = ["-B" + lib]
-    if sysroot:
-        driver.append("--gcc-toolchain=" + sysroot + "/usr")
-    includes = ["-nostdinc++", "-isystem" + root + "/include/" + triple + "/c++/v1", "-isystem" + root + "/include/c++/v1"]
-    link = ["-L" + lib, "-resource-dir=" + root + "/resource"]
-    if linkage == "static":
-        link.extend(["-static-libgcc", "-static-libstdc++"])
-        if triple.endswith("-musl"):
-            link.append("-static")
-    else:
-        link.append("-Wl,-rpath-link," + lib)
-    return struct(compile = driver + ["-isystem" + root + "/include"], cxx = includes, link = driver + link)
+    def choose(default, source, memory):
+        normal = settings.select("runtime", {"source": source}, default)
+        return settings.select("sanitizer", {"memory": memory}, normal)
 
-def target_flags(triple, sysroot):
-    return (["--target=" + triple] if triple else []) + (["--sysroot=" + sysroot] if sysroot else [])
-
-def _profile(triple, root, linkage, cpu = ""):
-    path = sdk_path(root)
-    return struct(
-        triple = triple,
-        root = path or None,
-        linkage = linkage,
-        cpu = cpu,
-        flags = target_flags(triple, path) + (["-march=" + cpu] if cpu else []),
-        compatible = platform_constraints(triple) if "-linux-" in triple else [],
+    selected = choose(
+        runtime,
+        source_runtime if source_runtime != None else select_fail("build_runtime requires a source_runtime target"),
+        msan_runtime if msan_runtime != None else select_fail("MSan requires an instrumented C++ runtime. Set msan_runtime."),
     )
-
-def _field(select_sdk, rows, key):
-    if not select_sdk:
-        return getattr(rows["local"], key)
-    return select_sdk({k: getattr(v, key) for k, v in rows.items()})
-
-def runtime_flags(targets, select_sdk, prefix, distribution, triple, sysroot, prebuilt, sources, jobs, linkage, environment):
-    if linkage not in ["static", "shared"]:
-        fail("runtime_linkage must be static or shared")
-    if not targets and prebuilt and not sysroot and triple != native_triple():
-        fail("A cross runtime requires target_triple and sysroot")
-    if environment and (not distribution or (not sysroot and not targets) or not sources or
-                        any([path.startswith("/") for path in [sysroot, sources, prebuilt] if path])):
-        fail("runtime_environment requires artifact inputs for distribution, sysroot, runtime_sources and any runtime_prefix")
-
-    profiles = {k: _profile(t.triple, ":sdk_sysroot" if t.sysroot else None, getattr(t, "linkage", "static"), getattr(t, "cpu", "")) for k, t in targets.items()}
-    if not profiles:
-        profiles = {"local": _profile(triple, sysroot, linkage)}
-
-    prebuilt = sdk_path(prebuilt)
-    config = "toolchains//config:"
-    # Select the MSan variant before dropping application-only constraints.
-    _runtime_cfg(
-        name = "runtime_cfg",
-        ignore = [config + axis for axis in [
-            "compilation_mode", "coverage", "exceptions", "hardening", "lto", "non_cascading",
-            "rtti", "runtime", "sanitizer", "split_dwarf", "stdlib", "linker", "rtlib", "unwindlib",
-        ]],
-    )
-    local_src = sources if sources and sources.startswith("/") else None
-    args = dict(
-        prefix = prefix,
-        distribution = distribution,
-        src = None if local_src else sources,
-        local_src = local_src,
-        triple = _field(select_sdk, profiles, "triple"),
-        sysroot = _field(select_sdk, profiles, "root"),
-        environment = environment,
-        jobs = jobs,
-    )
-    _build(name = "runtime_base", **args)
-    # An SDK without a compatible binary builds its own seed for MSan.
-    base = "$(location :runtime_base)"
-    seed = prebuilt or base
-    strategy = "prebuilt" if prebuilt else "system"
-    if targets:
-        seed = select_sdk({k: prebuilt if t.runtime else base for k, t in targets.items()})
-        strategy = select_sdk({k: "prebuilt" if t.runtime else "source" for k, t in targets.items()})
-    _build(name = "runtime_msan", linkage = _field(select_sdk, profiles, "linkage"), seed = seed, **args)
-    _selected(name = "runtime", runtime = _select("sanitizer", {"memory": ":runtime_msan"}, ":runtime_base"))
-
-    built = {k: _paths("$(location :runtime)", p.triple, p.root, p.linkage) for k, p in profiles.items()}
-    default = {
-        k: _paths(prebuilt, p.triple, p.root, p.linkage) if not targets or targets[k].runtime else built[k]
-        for k, p in profiles.items()
-    } if prebuilt else {}
-
-    def choose(source, normal, msan = None):
-        return _select("sanitizer", {"memory": msan if msan != None else source}, _select("runtime", {"source": source}, normal))
-
-    def flags(key):
-        return choose(_field(select_sdk, built, key), _field(select_sdk, default, key) if default else [])
-
-    def select_runtime(managed, host):
-        return managed if prebuilt else choose(managed, host)
-
-    return struct(
-        info = {
-            "abi": select_sdk({k: json.encode(getattr(t, "abi", None)) for k, t in targets.items()}) if targets else "",
-            "profile": select_sdk({k: k for k in targets}) if targets else "",
-            "triple": _field(select_sdk, profiles, "triple"),
-            "cpu_isa": _field(select_sdk, profiles, "cpu"),
-            "linkage": select_runtime(_field(select_sdk, profiles, "linkage"), ""),
-            "strategy": choose("source", strategy, "msan"),
-        },
-        target = _field(select_sdk, profiles, "flags"),
-        compatible = _field(select_sdk, profiles, "compatible"),
-        compile = flags("compile"),
-        cxx = flags("cxx"),
-        link = flags("link"),
-        select_runtime = select_runtime,
-    )
+    strategy = choose(strategy, "source", "msan")
+    if not drop_axes:
+        return struct(dep = selected, strategy = strategy)
+    for axis in drop_axes:
+        if axis not in settings.axes:
+            fail("Unknown application axis " + axis)
+    _runtime_cfg(name = "runtime_cfg", ignore = [settings.package + axis for axis in drop_axes])
+    _selected(name = "runtime", runtime = selected)
+    return struct(dep = ":runtime", strategy = strategy)

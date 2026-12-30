@@ -12,8 +12,11 @@ def constraints(compiler):
         fail("Expected clang or gcc, got " + compiler)
 
     return backend | {
-        "compilation_mode": ["debug", "opt", "fastbuild"],
-        "sanitizer": ["none", "address", "thread", "undefined", "leak"] + (["memory"] if "runtime" in backend else []),
+        "optimization": ["none", "speed", "size"],
+        "debug_info": ["driver", "full", "none"] + (["split"] if compiler == "clang" and host_info().os.is_linux else []),
+        "assertions": ["on", "off"],
+        "sanitizer": ["none", "address", "thread", "leak"] + (["memory"] if compiler == "clang" and host_info().os.is_linux else []),
+        "ubsan": ["off", "on"],
         "exceptions": ["on", "off"],
         "rtti": ["on", "off"],
         "coverage": ["off", "on"],

@@ -1,34 +1,36 @@
 """Linux GCC toolchain for Prelude and C++ named modules."""
 
 load("@prelude//toolchains:cxx.bzl", "system_cxx_toolchain")
-load(":common.bzl", "configured_toolchain", "project_flags", _select = "config_value")
-load("@prelude//cxx/modules:toolchain.bzl", "module_toolchain")
+load(":common.bzl", "compiler_flags", "configured_toolchain")
 
-def gcc_toolchains(
+def gcc_toolchain(
+        settings,
+        *,
+        standard,
+        prefix,
+        driver_flags = [],
         allow_cache_upload = None,
-        prefix = None,
-        standard = "23",
         compile_flags = [],
         cxx_flags = [],
         link_flags = [],
         c_flags = [],
         post_link_flags = [],
-        link_style = "static",
-        runtime_dependency_handling = "symlink",
+        link_style = "shared",
+        runtime_dependency_handling = None,
         # BFD needs consumers before their archives, including diamonds.
         link_ordering = "topological",
-        supports_content_based_paths = False,
-        sanitizer_flags = None):
-    """Use one GCC installation and configuration across the target graph."""
-    if prefix == None:
-        prefix = "/usr"
-    if not prefix.startswith("/"):
+        supports_content_based_paths = False):
+    """Provide toolchains//:cxx for GCC using the workspace's constraint labels."""
+    if settings.compiler != "gcc":
+        fail("Expected gcc settings")
+    if not prefix or not prefix.startswith("/"):
         fail("Expected an absolute GCC prefix")
-    flags = project_flags(standard, sanitizer_flags)
+    config = settings.package
+    choose = settings.select
+    flags = compiler_flags(settings, standard)
     tools = prefix + "/bin/"
-    common = flags.driver + _select("lto", {"full": ["-flto"]}) + _select("coverage", {"on": ["--coverage"]})
-    compile = common + flags.compile
-    config = "toolchains//config:"
+    common = driver_flags + flags.driver + choose("lto", {"full": ["-flto"]}) + choose("coverage", {"on": ["--coverage"]})
+    compile = common + flags.compile + compile_flags
     system_cxx_toolchain(
         name = "cxx_base",
         target_compatible_with = [
@@ -48,15 +50,16 @@ def gcc_toolchains(
         archiver = tools + "gcc-ar",
         ranlib = tools + "gcc-ranlib",
         nm = tools + "gcc-nm",
-        c_flags = compile + compile_flags + c_flags,
-        cxx_flags = compile + flags.cxx + compile_flags + cxx_flags,
+        c_flags = compile + c_flags,
+        cxx_flags = compile + flags.cxx + cxx_flags,
         # Override Prelude's Linux LLD default for GCC's LTO plugin.
         link_flags = ["-fuse-ld=bfd"] + common + link_flags,
         visibility = ["PUBLIC"],
     )
-    configured_toolchain(allow_cache_upload = allow_cache_upload, gcc = True, runtime_dependency_handling = runtime_dependency_handling, runtime_info = {"compiler": "gcc", "standard": standard, "strategy": "system", "unwindlib": "libgcc"})
-    module_toolchain(
-        name = "modules",
+    configured_toolchain(
+        settings,
         prefix = prefix,
-        visibility = ["PUBLIC"],
+        allow_cache_upload = allow_cache_upload,
+        runtime_dependency_handling = runtime_dependency_handling,
+        runtime_info = {"compiler": "gcc", "standard": standard, "strategy": "system", "unwindlib": "libgcc"},
     )

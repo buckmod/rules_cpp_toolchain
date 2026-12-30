@@ -1,4 +1,4 @@
-name: SDK projection
+name: Compiler configuration
 on:
   push:
     branches: [main]
@@ -17,7 +17,7 @@ jobs:
         run: |
           dnf install -y python3 git tar gzip zstd binutils python3-pyyaml \
             clang clang-tools-extra llvm lld compiler-rt libcxx-devel libcxx-static \
-            libcxxabi-devel libcxxabi-static libunwind-devel gcc-c++ libstdc++-devel libasan
+            libcxxabi-devel libcxxabi-static libunwind-devel gcc-c++ libstdc++-devel libasan libubsan
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           path: rules_cpp_toolchain
@@ -36,5 +36,4 @@ jobs:
       - name: Exercise the standalone toolchain
         working-directory: rules_cpp_toolchain
         run: |
-          ../buck2-cpp-starter/buck2 bxl //tests/clangup.bxl:test
           python3 -m unittest discover -s tests -v
