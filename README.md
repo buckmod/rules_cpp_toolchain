@@ -148,11 +148,10 @@ targets through the same interface.
 
 ## Verify the toolchain
 
-On x86-64 Linux, check out the matching `buck2-cpp-starter` beside this
-repository. Install DotSlash and the packages in the
+On x86-64 Linux, install DotSlash and the packages in the
 [consumer workflow](.github/workflows/consumer.yml). Run
 `python3 -m unittest discover -s tests -v` from this repository. The
-tests load the local rules in a temporary consumer, exercise both
+tests use the pinned `tests/buck2` launcher and a temporary workspace. They exercise both
 compilers and check the resulting flags and runtime dependencies.
 
 ## Cache and portable modules
