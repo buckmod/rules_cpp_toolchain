@@ -145,6 +145,67 @@ class Toolchains(unittest.TestCase):
                 )
             )
 
+    def test_cxx_genrule(self):
+        file = "buck/toolchains/TOOLCHAINS"
+        self.replace(
+            file,
+            "register()",
+            'load("@prelude//toolchains:genrule.bzl", "system_genrule_toolchain")\n'
+            'system_genrule_toolchain(name="genrule", visibility=["PUBLIC"])\n'
+            "register()",
+        )
+        self.write(
+            "probe/BUCK",
+            r'''
+            cxx_genrule(
+                name = "build",
+                srcs = ["lib.c", "main.cc"],
+                out = "app",
+                cmd = """
+                    set -e
+                    tmp="$BUCK_SCRATCH_PATH"
+                    $(cc) $(cppflags) $(cflags) -c "$SRCDIR/lib.c" -o "$tmp/lib.o"
+                    $(ar) rcs "$tmp/libprobe.a" "$tmp/lib.o"
+                    $(cxx) $(cxxppflags) $(cxxflags) -c "$SRCDIR/main.cc" -o "$tmp/main.o"
+                    $(ld) $(ldflags-static) "$tmp/main.o" "$tmp/libprobe.a" -o "$OUT"
+                """,
+            )
+            cxx_genrule(
+                name = "flags",
+                out = "flags",
+                cmd = r"""
+                    printf '%s\n' $(cflags) $(cxxflags) \
+                        $(ldflags-static) $(ldflags-static-pic) $(ldflags-shared) > "$OUT"
+                """,
+            )
+            ''',
+        )
+        self.write("probe/lib.c", "int value(void) { return PROJECT_FLAG; }")
+        self.write(
+            "probe/main.cc",
+            """
+            static_assert(__cplusplus >= 202002L);
+            extern "C" int value();
+            int main() { return value() - PROJECT_FLAG; }
+            """,
+        )
+        for compiler in ("clang", "gcc"):
+            with self.subTest(compiler=compiler):
+                self.assert_program(
+                    "//probe:build", 0, "-c", "cxx.compiler=" + compiler
+                )
+
+        self.replace(
+            file,
+            "register()",
+            'cxx_runtime(name="sdk", compile_flags=["-DSDK"], cxx_flags=["-DSDK_CXX"], '
+            'link_flags=["-Lsdk libs"])\nregister(runtime=":sdk")',
+        )
+        flags = self.output("//probe:flags").read_text().splitlines()
+        self.assertEqual(flags.count("-DSDK"), 2)
+        self.assertEqual(flags.count("-DSDK_CXX"), 1)
+        self.assertEqual(flags.count("-Lsdk libs"), 3)
+
     def test_runtime_contract(self):
         self.write(
             "PACKAGE",

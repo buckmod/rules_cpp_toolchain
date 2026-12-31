@@ -48,6 +48,15 @@ For Linux GCC, use `cxx_settings("gcc", ...)` and
 as `toolchains//:modules` with the same `prefix` or Clang `distribution`.
 The root also registers any test, remote test or genrule tools it uses.
 
+For `cxx_genrule`, register Prelude's `system_genrule_toolchain` as
+`toolchains//:genrule`. The starter already does this. Both compiler backends
+expose Prelude's `TemplatePlaceholderInfo` on `toolchains//:cxx`. Use
+`$(cc) $(cppflags) $(cflags)` for C, `$(cxx) $(cxxppflags) $(cxxflags)`
+for C++, `$(ar)` for archiving and `$(ld)` with `$(ldflags-static)`,
+`$(ldflags-static-pic)` or `$(ldflags-shared)` for linking. The flags
+include the selected runtime. Expand flag lists directly in the shell
+command so Prelude's quoting preserves individual arguments.
+
 ## Configuration model
 
 An optimized application may need debug symbols for a crash report. In the

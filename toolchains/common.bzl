@@ -1,6 +1,6 @@
 """Adapt Prelude compiler providers to the configured Clang or GCC backend."""
 
-load("@prelude//cxx:cxx_toolchain_types.bzl", "BinaryUtilitiesInfo", "CCompilerInfo", "CxxCompilerInfo", "CxxObjectFormat", "CxxPlatformInfo", "CxxToolchainInfo", "LinkerInfo", "RuntimeDependencyHandling")
+load("@prelude//cxx:cxx_toolchain_types.bzl", "BinaryUtilitiesInfo", "CCompilerInfo", "CxxCompilerInfo", "CxxObjectFormat", "CxxPlatformInfo", "CxxToolchainInfo", "LinkerInfo", "RuntimeDependencyHandling", "cxx_toolchain_infos")
 load("@prelude//cxx:debug.bzl", "SplitDebugMode")
 load("@prelude//cxx/modules:toolchain.bzl", "toolchain_root")
 load(":runtime.bzl", "CxxRuntimeInfo")
@@ -89,7 +89,12 @@ def _configured_cxx(ctx):
         ))
     if ctx.attrs.gcno:
         base = CxxToolchainInfo(**_fields(base, gcno_files = True))
-    return [DefaultInfo(), base, platform]
+    # Generate cxx_genrule placeholders from the final compiler and runtime flags.
+    return [DefaultInfo()] + cxx_toolchain_infos(
+        platform_name = platform.name,
+        platform_deps_aliases = platform.deps_aliases,
+        **_fields(base)
+    )
 
 _configured_toolchain = rule(
     impl = _configured_cxx,
